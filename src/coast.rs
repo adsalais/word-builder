@@ -92,10 +92,13 @@ impl Shelf<'_> {
         let weight = each(n, |c| wet[c] * (0.15 + 0.85 * (-depth[c] / 35.0).exp()));
         let total = grid.around(&weight);
         let mut settled = vec![0.0; n];
-        for step in 0..6 {
-            let last = step == 5;
+        let wander = grid.detail().pow(2);
+        let steps = 5 * wander + 1;
+        for step in 0..steps {
+            let last = step == steps - 1;
             let amount = each(n, |c| {
-                let trap = (0.22 + 0.43 * (-depth[c] / 20.0).exp()) * (1.0 - 0.65 * self.waves[c]);
+                let trap = (0.22 + 0.43 * (-depth[c] / 20.0).exp()) * (1.0 - 0.65 * self.waves[c])
+                    / wander as f64;
                 (room[c] - settled[c]).min(load[c] * if last { 1.0 } else { trap })
             });
             crate::grid::add(&mut settled, &amount);

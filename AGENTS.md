@@ -8,8 +8,9 @@ Diverse and surprising landscapes matter more than physical accuracy.
 - `src/`: the generator in Rust. `world.rs` runs the epochs, `atlas.rs` lists
   what is saved.
 - `worlds/`: atlases and pictures made by the Rust version, not in git.
-- `experiments/`: the Python prototype, the reference the Rust is checked
-  against. Only it holds the local erosion, not ported yet. It has its own
+- `experiments/`: the Python prototype the Rust was ported from. It is kept but
+  no longer updated: the Rust has moved on, and the same seed gives another
+  world there. Only it holds the local erosion, not ported yet. It has its own
   virtual environment, `experiments/.venv` (uv).
 - `experiments/data/`: generated worlds and pictures, not in git.
 - `WORLD-GENERATION-RC1.md`: the specification.
@@ -30,15 +31,19 @@ started at once filled it, and the system killed the session.
 - Measured for one Python world: 1.6 GB to create at 4 km, 1.3 GB and 8.5
   minutes for a whole run at 2 km. Measure a finer grid alone
   (`/usr/bin/time -v`) before relying on it.
-- The Rust version takes 0.6 GB and 27 seconds for a whole run at 2 km.
+- Whole runs in Rust: 1.9 GB and 95 seconds at 1 km, 0.6 GB and 25 seconds at
+  2 km.
 - Try an idea on the coarsest grid that shows it (`--cells 128` or `256`).
 
 ## Building a world
 
     cargo run --release -- --seed 42 --out worlds/world-42.npz
 
-It writes the atlas and a picture beside it. `--spacing 8000` gives a coarse
-world in 4 seconds.
+It writes the atlas and a picture beside it, with cells of 1 km. `--spacing
+2000` gives much the same world, faster.
+
+The processes were tuned at 2 km. What moves by a number of cells or passes
+must scale with `Grid::detail`, or a finer grid weakens it.
 
 ## Testing
 
@@ -52,6 +57,19 @@ Python, only when `experiments/` changes:
 
 The Python suite takes about 5 minutes. Run the test file concerned while
 working, the whole suite at the end. Look at the picture before believing a number.
+
+## Profiling
+
+Profile the code when speed matters, rather than guess what is slow. Debug
+symbols go in a build of their own:
+
+    CARGO_PROFILE_RELEASE_DEBUG=true cargo build --release --target-dir target/profile
+    perf record -g -o target/perf.data target/profile/release/world-builder --spacing 2000 --out target/profile/world.npz
+    perf report -i target/perf.data
+
+`perf` needs `kernel.perf_event_paranoid` at 2 or lower to record our own
+programs. If `cat /proc/sys/kernel/perf_event_paranoid` shows more, ask the
+user to change it. Do not change it yourself, nor work around it.
 
 ## Commits
 

@@ -7,6 +7,16 @@ use std::collections::BinaryHeap;
 /// Cells that must drain through a place before its water keeps to one bed.
 const STREAM: f64 = 4.0;
 
+/// Largest advantage of a preferred side over a steeper one.
+const STRAY: f64 = 0.6;
+
+/// A fixed number in [0, 1) for each pair of cells.
+fn luck(a: usize, b: usize) -> f64 {
+    let mixed = (a as u64 ^ (b as u64) << 32).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let mixed = (mixed ^ mixed >> 29).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    (mixed >> 40) as f64 / (1u64 << 24) as f64
+}
+
 /// Drainage of one surface, in metres above the sea.
 pub struct Routes {
     pub sea: Vec<bool>,
@@ -63,6 +73,9 @@ impl Routes {
             }
         }
         // Dry ground drains down its steepest side. Lakes keep the way of the fill.
+        // Each cell prefers some sides a little, always the same, or streams on
+        // smooth ground would run dead straight along the eight directions.
+        let stray = if grid.detail() > 1 { STRAY } else { 0.0 };
         let next = each(n, |c| {
             if fill[c] == 0.0 {
                 return usize::MAX;
@@ -70,7 +83,7 @@ impl Routes {
             let mut best = (0.0, next[c]);
             for (step, (y, x)) in steps.iter().zip(AROUND) {
                 let k = c.wrapping_add_signed(*step);
-                let slope = (fill[c] - fill[k]) / length(y, x);
+                let slope = (fill[c] - fill[k]) / length(y, x) * (1.0 + stray * luck(c, k));
                 if slope > best.0 {
                     best = (slope, k);
                 }

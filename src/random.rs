@@ -1,7 +1,7 @@
 //! The random numbers of numpy (SeedSequence and PCG64), bit for bit.
 //!
-//! The same seed then gives the same world as the Python reference, so that
-//! the two can be compared number by number.
+//! The same seed then draws the same numbers as in the Python prototype, so
+//! that a process can be compared between the two.
 
 const MULTIPLIER: u128 = 0x2360_ed05_1fc6_5da4_4385_df64_9fcc_f645;
 

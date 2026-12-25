@@ -43,3 +43,29 @@ fn a_world_is_varied_and_the_same_every_time() {
     assert_eq!(z, real(&grown(42, 12), "z"));
     assert_ne!(z, real(&grown(7, 12), "z"));
 }
+
+#[test]
+fn a_finer_grid_shows_the_same_world() {
+    let look = |spacing: usize| {
+        let mut world = World::new(&Settings {
+            spacing,
+            size: (512, 512),
+            ..Settings::new(42)
+        });
+        (0..6).for_each(|_| _ = world.step());
+        let atlas = Atlas::new(&world);
+        let Values::Bool(sea) = atlas.layer("sea") else {
+            panic!()
+        };
+        // Mean over the land.
+        ["z", "rain"].map(|name| {
+            let land = real(&atlas, name).iter().zip(sea).filter(|(_, sea)| !**sea);
+            let (sum, count) = land.fold((0.0, 0.0), |(s, n), (v, _)| (s + *v as f64, n + 1.0));
+            sum / count
+        })
+    };
+    let (coarse, fine) = (look(2000), look(1000));
+    for (a, b) in coarse.iter().zip(&fine) {
+        assert!((b / a - 1.0).abs() < 0.1, "{coarse:?} {fine:?}");
+    }
+}
