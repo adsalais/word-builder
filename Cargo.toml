@@ -4,3 +4,12 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+png = "0.18.1"
+rayon = "1.12.0"
+realfft = "3.5.1"
+rustfft = "6.4.1"
+sha2 = "0.11.3"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+
+[profile.dev]
+opt-level = 2

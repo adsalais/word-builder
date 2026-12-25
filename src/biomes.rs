@@ -1,0 +1,304 @@
+//! What grows where: biomes from climate, ground and water, and rare oases.
+
+use crate::grid::{AROUND, Grid};
+use crate::random::Random;
+use crate::zones;
+
+pub struct Biome {
+    pub name: &'static str,
+    pub rgb: [u8; 3],
+}
+
+const fn biome(name: &'static str, rgb: [u8; 3]) -> Biome {
+    Biome { name, rgb }
+}
+
+pub const OCEAN: u8 = 0;
+pub const LAKE: u8 = 1;
+pub const ICE: u8 = 2;
+pub const TUNDRA: u8 = 3;
+pub const TAIGA: u8 = 4;
+pub const TEMPERATE_FOREST: u8 = 5;
+pub const TEMPERATE_RAINFOREST: u8 = 6;
+pub const STEPPE: u8 = 7;
+pub const COLD_DESERT: u8 = 8;
+pub const MEDITERRANEAN: u8 = 9;
+pub const HOT_DESERT: u8 = 10;
+pub const SAVANNA: u8 = 11;
+pub const TROPICAL_DRY_FOREST: u8 = 12;
+pub const RAINFOREST: u8 = 13;
+pub const ALPINE: u8 = 14;
+pub const WETLAND: u8 = 15;
+pub const MANGROVE: u8 = 16;
+pub const SALT_FLAT: u8 = 17;
+pub const FERTILE_VALLEY: u8 = 18;
+pub const SEA_ICE: u8 = 19;
+
+/// Append only. The index is stored in the atlas.
+pub const BIOMES: [Biome; 20] = [
+    biome("ocean", [19, 59, 86]),
+    biome("lake", [59, 164, 203]),
+    biome("ice", [238, 246, 250]),
+    biome("tundra", [158, 165, 140]),
+    biome("taiga", [62, 96, 84]),
+    biome("temperate forest", [88, 138, 72]),
+    biome("temperate rainforest", [44, 112, 84]),
+    biome("steppe", [184, 178, 108]),
+    biome("cold desert", [190, 172, 148]),
+    biome("mediterranean", [150, 150, 78]),
+    biome("hot desert", [232, 200, 134]),
+    biome("savanna", [206, 178, 84]),
+    biome("tropical dry forest", [124, 158, 62]),
+    biome("rainforest", [26, 104, 48]),
+    biome("alpine", [142, 132, 128]),
+    biome("wetland", [86, 124, 104]),
+    biome("mangrove", [40, 128, 104]),
+    biome("salt flat", [240, 232, 220]),
+    biome("fertile valley", [96, 150, 60]),
+    biome("sea ice", [206, 224, 234]),
+];
+
+/// One cell as the plants see it.
+pub struct Place {
+    pub z: f64,
+    pub slope: f64,
+    pub sea: bool,
+    pub lake: bool,
+    /// Within one cell of the sea.
+    pub shore: bool,
+    pub ice: f64,
+    /// Annual mean at the ground.
+    pub temp: f64,
+    /// Summer and winter rain, as annual rates.
+    pub rain: [f64; 2],
+    pub lat: f64,
+    /// Share of the ground water that is full.
+    pub stage: f64,
+    /// Bottom of an evaporated lake.
+    pub salt: bool,
+    /// Rivers in m3/s, here and in the largest of the four cells beside.
+    pub river: f64,
+    pub beside: f64,
+    /// A small noise that interlaces neighbouring biomes at their border.
+    pub blend: f64,
+}
+
+impl Place {
+    pub fn biome(&self) -> u8 {
+        let Place {
+            z,
+            temp,
+            lat,
+            blend,
+            ..
+        } = *self;
+        let [summer, winter] = self.rain;
+        let total = (summer + winter) / 2.0;
+        let cold = temp - zones::swing(lat);
+        let warm = temp + zones::swing(lat) + 3.0 * blend;
+        let potential = zones::evaporation(total, temp).0;
+        let wet = total / potential.max(0.05) * blend.exp();
+        let desert = wet < zones::DESERT;
+        let dry = wet < 0.4;
+
+        // From what overrides everything down to what grows by default.
+        if self.sea {
+            return if temp + 3.0 * blend < -1.2 {
+                SEA_ICE
+            } else {
+                OCEAN
+            };
+        }
+        if self.lake {
+            return LAKE;
+        }
+        if self.ice > 20.0 || warm < 0.0 || lat < 40.0 && temp < 0.5 {
+            return ICE;
+        }
+        if self.shore && z < 12.0 && cold > 17.0 && wet > 0.3 {
+            return MANGROVE;
+        }
+        // A river from wetter mountains keeps a green strip through dry country.
+        let watered = self.river > 4.0 || self.beside > 40.0 && self.slope < 0.02;
+        if watered && dry && warm > 12.0 && !self.salt {
+            return FERTILE_VALLEY;
+        }
+        if self.salt && dry && temp > 4.0 {
+            return SALT_FLAT;
+        }
+        let flat = self.slope < 0.004 && z < 250.0;
+        if flat && self.stage > 0.8 && wet > 0.75 && warm > 9.0 {
+            return WETLAND;
+        }
+        // Cold limits follow the warmest season, as the tree line does.
+        if warm < 11.5 {
+            let below = temp + zones::LAPSE * z.max(0.0) + zones::relief_cooling(z, lat);
+            return if below > 4.0 { ALPINE } else { TUNDRA };
+        }
+        if temp < 5.0 && wet >= 0.3 {
+            return TAIGA;
+        }
+        if cold > 15.0 && !desert {
+            return if wet >= 0.95 && summer.min(winter) > 0.7 {
+                RAINFOREST
+            } else if wet >= 0.62 {
+                TROPICAL_DRY_FOREST
+            } else {
+                SAVANNA
+            };
+        }
+        if temp > 17.0 && desert {
+            return HOT_DESERT;
+        }
+        if summer < 0.62 * winter && cold > 2.0 && wet > zones::DESERT && wet < 1.3 {
+            return MEDITERRANEAN;
+        }
+        if desert {
+            COLD_DESERT
+        } else if wet < 0.62 {
+            STEPPE
+        } else if total > 1.35 {
+            TEMPERATE_RAINFOREST
+        } else {
+            TEMPERATE_FOREST
+        }
+    }
+}
+
+/// Rare desert springs, as east, north and radius of the pond in metres. The
+/// atlas only picks places. Ponds are far smaller than its cells, so the local
+/// terrain shapes them. Springs favour low ground with a full aquifer.
+/// `grid` has no padding here.
+pub fn oases(
+    seed: u64,
+    grid: &Grid,
+    biome: &[u8],
+    z: &[f64],
+    stage: &[f64],
+    river: &[bool],
+) -> Vec<[f64; 3]> {
+    const MOST: usize = 40;
+    const APART: f64 = 70000.0;
+    let mut random = Random::new(&[seed, 160]);
+    let mut score = Vec::with_capacity(grid.cells());
+    for c in 0..grid.cells() {
+        let luck = random.unit();
+        if ![HOT_DESERT, COLD_DESERT].contains(&biome[c]) || river[c] {
+            score.push(f64::NEG_INFINITY);
+            continue;
+        }
+        let (i, j) = ((c / grid.cols) as isize, (c % grid.cols) as isize);
+        let at = |y: isize, x: isize| {
+            let y = (i + y).clamp(0, grid.rows as isize - 1) as usize;
+            y * grid.cols + (j + x).clamp(0, grid.cols as isize - 1) as usize
+        };
+        let around: f64 = (-2..=2)
+            .flat_map(|y| (-2..=2).map(move |x| (y, x)))
+            .map(|(y, x)| z[at(y, x)])
+            .sum();
+        score.push(((around / 25.0 - z[c]) / 25.0).clamp(-1.0, 2.0) + stage[c] + 0.6 * luck);
+    }
+    let mut out = Vec::new();
+    while out.len() < MOST {
+        let mut best = 0;
+        for c in 0..score.len() {
+            if score[c] > score[best] {
+                best = c;
+            }
+        }
+        if score[best] == f64::NEG_INFINITY {
+            break;
+        }
+        let (x, y) = grid.place(best);
+        let shift = [0, 1].map(|_| random.uniform(-0.3, 0.3) * grid.h);
+        out.push([x + shift[0], y + shift[1], random.uniform(140.0, 420.0)]);
+        let gap = APART * random.uniform(0.7, 1.6);
+        for (c, score) in score.iter_mut().enumerate() {
+            let (px, py) = grid.place(c);
+            if (px - x).powi(2) + (py - y).powi(2) < gap * gap {
+                *score = f64::NEG_INFINITY;
+            }
+        }
+    }
+    out
+}
+
+/// Whether each cell lies within one cell of the sea.
+pub fn shore(grid: &Grid, sea: &[bool]) -> Vec<bool> {
+    grid.each(|i, j| {
+        sea[i * grid.cols + j]
+            || AROUND
+                .iter()
+                .filter_map(|&side| grid.near(i, j, side))
+                .any(|k| sea[k])
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PLAIN: Place = Place {
+        z: 100.0,
+        slope: 0.01,
+        sea: false,
+        lake: false,
+        shore: false,
+        ice: 0.0,
+        temp: 10.0,
+        rain: [0.8, 0.8],
+        lat: 48.0,
+        stage: 0.3,
+        salt: false,
+        river: 0.0,
+        beside: 0.0,
+        blend: 0.0,
+    };
+
+    #[test]
+    fn climate_decides_the_biome() {
+        let hot = Place {
+            temp: 25.0,
+            lat: 22.0,
+            rain: [0.1, 0.1],
+            ..PLAIN
+        };
+        assert_eq!(PLAIN.biome(), TEMPERATE_FOREST);
+        assert_eq!(hot.biome(), HOT_DESERT);
+        assert_eq!(
+            Place {
+                river: 300.0,
+                ..hot
+            }
+            .biome(),
+            FERTILE_VALLEY
+        );
+        assert_eq!(Place { salt: true, ..hot }.biome(), SALT_FLAT);
+        let equator = Place {
+            temp: 26.0,
+            lat: 2.0,
+            rain: [2.5, 2.5],
+            ..PLAIN
+        };
+        assert_eq!(equator.biome(), RAINFOREST);
+        assert_eq!(
+            Place {
+                temp: -1.0,
+                z: 2900.0,
+                ..equator
+            }
+            .biome(),
+            ICE
+        );
+        assert_eq!(
+            Place {
+                temp: -2.0,
+                lat: 66.0,
+                rain: [0.4; 2],
+                ..PLAIN
+            }
+            .biome(),
+            TUNDRA
+        );
+    }
+}
