@@ -5,9 +5,12 @@ Diverse and surprising landscapes matter more than physical accuracy.
 
 ## Where things are
 
-- `src/`: the generator in Rust.
+- `src/`: the generator in Rust. `world.rs` runs the epochs, `atlas.rs` lists
+  what is saved.
+- `worlds/`: atlases and pictures made by the Rust version, not in git.
 - `experiments/`: the Python prototype, the reference the Rust is checked
-  against. It has its own virtual environment, `experiments/.venv` (uv).
+  against. Only it holds the local erosion, not ported yet. It has its own
+  virtual environment, `experiments/.venv` (uv).
 - `experiments/data/`: generated worlds and pictures, not in git.
 - `WORLD-GENERATION-RC1.md`: the specification.
 
@@ -27,15 +30,28 @@ started at once filled it, and the system killed the session.
 - Measured for one Python world: 1.6 GB to create at 4 km, 1.3 GB and 8.5
   minutes for a whole run at 2 km. Measure a finer grid alone
   (`/usr/bin/time -v`) before relying on it.
+- The Rust version takes 0.6 GB and 27 seconds for a whole run at 2 km.
 - Try an idea on the coarsest grid that shows it (`--cells 128` or `256`).
 
+## Building a world
+
+    cargo run --release -- --seed 42 --out worlds/world-42.npz
+
+It writes the atlas and a picture beside it. `--spacing 8000` gives a coarse
+world in 4 seconds.
+
 ## Testing
+
+    cargo test
+    cargo clippy --all-targets
+
+Python, only when `experiments/` changes:
 
     cd experiments
     .venv/bin/python -m unittest discover -p 'test_*.py'
 
-The suite takes about 5 minutes. Run the test file concerned while working,
-the whole suite at the end. Look at the picture before believing a number.
+The Python suite takes about 5 minutes. Run the test file concerned while
+working, the whole suite at the end. Look at the picture before believing a number.
 
 ## Commits
 

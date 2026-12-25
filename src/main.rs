@@ -1,3 +1,70 @@
+use std::path::PathBuf;
+use std::process::exit;
+use world_builder::atlas::Atlas;
+use world_builder::world::{Settings, World};
+
+const USAGE: &str = "\
+world-builder [options]
+  --seed N            world to make (42)
+  --size EAST NORTH   extent in km, multiples of 256 (768 1280)
+  --spacing M         side of a cell in metres: 2000, 4000 or 8000 (2000)
+  --land SHARE        target share of land, 0.2 to 0.65 (0.5)
+  --epochs N          steps of 2000 years (50)
+  --out FILE          atlas to write, with a picture beside it (world.npz)";
+
+struct Args {
+    settings: Settings,
+    epochs: usize,
+    out: PathBuf,
+}
+
+fn parse() -> Option<Args> {
+    let mut args = Args {
+        settings: Settings::new(42),
+        epochs: 50,
+        out: PathBuf::from("world.npz"),
+    };
+    let mut words = std::env::args().skip(1);
+    while let Some(word) = words.next() {
+        let mut next = || words.next();
+        match word.as_str() {
+            "--seed" => args.settings.seed = next()?.parse().ok()?,
+            "--size" => args.settings.size = (next()?.parse().ok()?, next()?.parse().ok()?),
+            "--spacing" => args.settings.spacing = next()?.parse().ok()?,
+            "--land" => args.settings.land = next()?.parse().ok()?,
+            "--epochs" => args.epochs = next()?.parse().ok()?,
+            "--out" => args.out = next()?.into(),
+            _ => return None,
+        }
+    }
+    Some(args)
+}
+
 fn main() {
-    println!("Hello, world!");
+    let Some(Args {
+        settings,
+        epochs,
+        out,
+    }) = parse()
+    else {
+        eprintln!("{USAGE}");
+        exit(2);
+    };
+    let mut world = World::new(&settings);
+    println!("year sea_level_m peak_m ice_max_m max_flow_m3_s export_sum_m");
+    for _ in 0..epochs {
+        let e = world.step();
+        println!(
+            "{} {:.2} {:.1} {:.1} {:.0} {:.1}",
+            e.year, e.level, e.peak, e.ice, e.river, e.export
+        );
+    }
+    let atlas = Atlas::new(&world);
+    let picture = out.with_extension("png");
+    for (path, result) in [(&out, atlas.save(&out)), (&picture, atlas.draw(&picture))] {
+        if let Err(error) = result {
+            eprintln!("cannot write {}: {error}", path.display());
+            exit(1);
+        }
+    }
 }

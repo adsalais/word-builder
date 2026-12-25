@@ -1,0 +1,359 @@
+//! The finished world as named layers, saved in the `.npz` format of numpy.
+
+use crate::beds::Export;
+use crate::biomes::{Place, oases, shore};
+use crate::flood::basins;
+use crate::grid::{Grid, each};
+use crate::rivers::section;
+use crate::rock;
+use crate::slopes::capacity;
+use crate::world::{DT, World, YEAR};
+use crate::zones;
+use std::io::{self, Write};
+use std::path::Path;
+use zip::{ZipWriter, write::SimpleFileOptions};
+
+/// Depth from which standing water counts as a lake.
+const POOL: f64 = 1.5;
+
+pub enum Values {
+    Bool(Vec<bool>),
+    U8(Vec<u8>),
+    I8(Vec<i8>),
+    I16(Vec<i16>),
+    I32(Vec<i32>),
+    U32(Vec<u32>),
+    F32(Vec<f32>),
+    F64(Vec<f64>),
+}
+
+pub struct Layer {
+    pub name: &'static str,
+    pub shape: Vec<usize>,
+    pub values: Values,
+}
+
+pub struct Atlas {
+    /// The map without its padding.
+    pub grid: Grid,
+    pub layers: Vec<Layer>,
+}
+
+struct Builder<'a> {
+    from: &'a Grid,
+    grid: Grid,
+    layers: Vec<Layer>,
+}
+
+impl Builder<'_> {
+    fn put(&mut self, name: &'static str, shape: Vec<usize>, values: Values) {
+        self.layers.push(Layer {
+            name,
+            shape,
+            values,
+        });
+    }
+
+    fn map(&mut self, name: &'static str, values: Values) {
+        self.put(name, vec![self.grid.rows, self.grid.cols], values);
+    }
+
+    fn cut<T: Copy>(&self, v: &[T]) -> Vec<T> {
+        self.from.core().map(|c| v[c]).collect()
+    }
+
+    fn real(&mut self, name: &'static str, v: &[f64]) {
+        let v = self.from.core().map(|c| v[c] as f32).collect();
+        self.map(name, Values::F32(v));
+    }
+
+    fn flag(&mut self, name: &'static str, v: &[bool]) {
+        let v = self.cut(v);
+        self.map(name, Values::Bool(v));
+    }
+
+    fn byte(&mut self, name: &'static str, v: &[u8]) {
+        let v = self.cut(v);
+        self.map(name, Values::U8(v));
+    }
+}
+
+impl Atlas {
+    pub fn new(world: &World) -> Self {
+        let g = &world.grid;
+        let n = g.cells();
+        let waters = world.waters();
+        let flow = &waters.flow;
+        let routes = &flow.routes;
+        let stored = &waters.stored;
+        let z = each(n, |c| world.z[c] - world.level);
+        let next = each(n, |c| if routes.sea[c] { c } else { flow.split[c].main });
+        let pool = each(n, |c| routes.lake[c] && stored[c] > POOL);
+        // A full lake can be too shallow to draw near its inlets and outlet. Carry
+        // the river across it at the common water level.
+        let river = each(n, |c| {
+            let brim = routes.lake[c] && !pool[c] && stored[c] >= routes.depth[c] - 1e-6;
+            (routes.dry(c) || brim) && flow.q[c] > YEAR
+        });
+        let bed = each(n, |c| {
+            if !river[c] {
+                return (0.0, 0.0);
+            }
+            let slope = ((z[c] - z[next[c]]) / g.h).clamp(0.0003, 0.08);
+            section(flow.q[c] / YEAR, slope)
+        });
+        // Hollows whose lake evaporates. Desert rivers may end there. Salt gathers
+        // on the bottom only, not on the flanks.
+        let dry_bed = each(n, |c| routes.lake[c] && !pool[c]);
+        let mut salt = vec![false; n];
+        for hollow in basins(g, &routes.lake) {
+            let low = hollow.iter().map(|&c| z[c]).fold(f64::INFINITY, f64::min);
+            let high = hollow
+                .iter()
+                .map(|&c| z[c])
+                .fold(f64::NEG_INFINITY, f64::max);
+            for c in hollow {
+                salt[c] = dry_bed[c] && z[c] < low + 3.0 + 0.05 * (high - low);
+            }
+        }
+        let ground = each(n, |c| zones::at_ground(world.temp[c], z[c], world.lat[c]));
+        let stage = each(n, |c| {
+            (world.ground[c] / capacity(world.perm[c])).clamp(0.0, 1.0)
+        });
+        let slope = g.gradient(&z);
+        let beach = shore(g, &routes.sea);
+        let blend = [
+            g.noise(world.seed, 152, 38000.0),
+            g.noise(world.seed, 153, 13000.0),
+        ];
+        let strength = |c: usize| if river[c] { flow.q[c] / YEAR } else { 0.0 };
+        let rain = &waters.climate.rain;
+        let biome = g.each(|i, j| {
+            let c = i * g.cols + j;
+            let sides = [(-1, 0), (0, -1), (0, 1), (1, 0)];
+            Place {
+                z: z[c],
+                slope: slope[c].0.hypot(slope[c].1),
+                sea: routes.sea[c],
+                lake: pool[c],
+                shore: beach[c],
+                ice: world.ice.depth[c],
+                temp: ground[c],
+                rain: [rain[0][c], rain[1][c]],
+                lat: world.lat[c],
+                stage: stage[c],
+                salt: salt[c],
+                river: strength(c),
+                beside: sides
+                    .iter()
+                    .filter_map(|&side| g.near(i, j, side))
+                    .map(strength)
+                    .fold(0.0, f64::max),
+                blend: 0.28 * blend[0][c] + 0.16 * blend[1][c],
+            }
+            .biome()
+        });
+        let cover = each(n, |c| {
+            if world.stock[c] < 0.05 {
+                return world.rock[c];
+            }
+            let (all, local) = (world.deposits[c], world.local_debris[c]);
+            if routes.lake[c] || routes.sea[c] {
+                rock::CLAY
+            } else if river[c] {
+                rock::ALLUVIUM
+            } else if world.ice.wear[c] > 25.0 {
+                rock::MORAINE
+            } else if world.colluvium[c] > local.max(all - local) {
+                rock::SCREE
+            } else if world.lava[c] > 5.0 && world.lava[c] <= 35.0 {
+                rock::ASH
+            } else if local > all - local {
+                rock::REGOLITH
+            } else {
+                rock::ALLUVIUM
+            }
+        });
+
+        let grid = Grid {
+            rows: g.rows - 2 * g.pad,
+            cols: g.cols - 2 * g.pad,
+            h: g.h,
+            pad: 0,
+        };
+        let mut out = Builder {
+            from: g,
+            grid,
+            layers: Vec::new(),
+        };
+        let springs = oases(
+            world.seed,
+            &grid,
+            &out.cut(&biome),
+            &out.cut(&z),
+            &out.cut(&stage),
+            &out.cut(&river),
+        );
+        out.byte("biome", &biome);
+        out.byte("lithology", &world.rock);
+        out.byte("cover_type", &cover);
+        let weathered = each(n, |c| (world.weathered[c] * 255.0).round_ties_even() as u8);
+        out.byte("alteration", &weathered);
+        out.flag("sea", &routes.sea);
+        out.flag("lake", &pool);
+        out.flag("dry_bed", &dry_bed);
+        out.flag("river", &river);
+        out.real("z", &z);
+        out.real("initial", &world.initial);
+        out.real("temperature", &ground);
+        out.real("latitude", &world.lat);
+        out.real("folds", &each(n, |c| world.all_folds(c)));
+        out.real("rain", &each(n, |c| waters.climate.mean(c)));
+        out.real("water", stored);
+        out.real("q", &flow.q);
+        out.real("area", &flow.area);
+        out.real("width", &each(n, |c| bed[c].1));
+        out.real("channel_depth", &each(n, |c| bed[c].0));
+        for (name, v) in [
+            ("rockfall", &world.falls),
+            ("landslide", &world.slides),
+            ("creep", &world.creep),
+            ("colluvium", &world.colluvium),
+            ("erodibility", &world.erodibility),
+            ("permeability", &world.perm),
+            ("aquifer", &world.ground),
+            ("baseflow", &world.springs),
+            ("exposure", &world.waves),
+            ("sediment", &world.stock),
+            ("lava", &world.lava),
+            ("ice", &world.ice.depth),
+            ("ice_peak", &world.ice.peak),
+            ("glacial_cut", &world.ice.wear),
+            ("river_cut", &world.river_cut),
+            ("wave_cut", &world.wave_cut),
+            ("deposit", &world.deposits),
+            ("uplift", &world.uplift),
+            ("isostasy", &world.isostasy),
+            ("sediment_flux", &world.sediment_flux),
+            ("settling", &world.settling),
+        ] {
+            out.real(name, v);
+        }
+        let caps = out.cut(&world.beds.caps());
+        out.map("volcanic_cap", Values::I16(caps));
+        let last = out
+            .cut(&world.last)
+            .iter()
+            .map(|&k| k as i32 * DT as i32)
+            .collect();
+        out.map("last", Values::I32(last));
+        // Offset of the next cell on the padded grid.
+        let step = g.core().map(|c| next[c] as i32 - c as i32).collect();
+        out.map("step", Values::I32(step));
+
+        let (rows, cols) = (grid.rows, grid.cols);
+        let seasons = rain
+            .iter()
+            .flat_map(|r| g.core().map(|c| r[c] as f32))
+            .collect();
+        out.put("seasons", vec![2, rows, cols], Values::F32(seasons));
+        out.put(
+            "oases",
+            vec![springs.len(), 3],
+            Values::F64(springs.concat()),
+        );
+        let history: Vec<f64> = world
+            .history
+            .iter()
+            .flat_map(|e| {
+                [
+                    e.year, e.level, e.peak, e.ice, e.lava, e.water, e.river, e.export,
+                ]
+            })
+            .collect();
+        out.put(
+            "history",
+            vec![world.history.len(), 8],
+            Values::F64(history),
+        );
+        let Export {
+            cell,
+            epoch,
+            source,
+            height,
+            motion,
+        } = world.beds.export(g);
+        let count = cell.len();
+        out.put("bed_cell", vec![count], Values::U32(cell));
+        out.put("bed_epoch", vec![count], Values::U32(epoch));
+        out.put("bed_source", vec![count], Values::U8(source));
+        out.put("bed_height", vec![count], Values::F32(height));
+        out.put("bed_motion", vec![count, 3], Values::I8(motion));
+        let whole = |v: u64| Values::I32(vec![v as i32]);
+        for (name, v) in [
+            ("spacing", grid.h as u64),
+            ("beds_version", 1),
+            ("motion_version", 1),
+            ("material_version", 1),
+            ("strata_version", 1),
+        ] {
+            out.put(name, vec![], whole(v));
+        }
+        out.put("seed", vec![], Values::I32(vec![world.seed as i32]));
+        out.put("level", vec![], Values::F64(vec![world.level]));
+        Atlas {
+            grid,
+            layers: out.layers,
+        }
+    }
+
+    /// Values of a layer that every atlas has.
+    pub fn layer(&self, name: &str) -> &Values {
+        &self
+            .layers
+            .iter()
+            .find(|l| l.name == name)
+            .expect("missing layer")
+            .values
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let mut file = ZipWriter::new(io::BufWriter::new(std::fs::File::create(path)?));
+        let options = SimpleFileOptions::default().large_file(true);
+        for layer in &self.layers {
+            file.start_file(format!("{}.npy", layer.name), options)?;
+            layer.write(&mut file)?;
+        }
+        file.finish()?.flush()
+    }
+}
+
+impl Layer {
+    fn write(&self, out: &mut impl Write) -> io::Result<()> {
+        fn bytes<const N: usize, T: Copy>(v: &[T], f: impl Fn(T) -> [u8; N]) -> Vec<u8> {
+            v.iter().flat_map(|&v| f(v)).collect()
+        }
+        let (kind, data) = match &self.values {
+            Values::Bool(v) => ("|b1", bytes(v, |v| [v as u8])),
+            Values::U8(v) => ("|u1", v.clone()),
+            Values::I8(v) => ("|i1", bytes(v, i8::to_le_bytes)),
+            Values::I16(v) => ("<i2", bytes(v, i16::to_le_bytes)),
+            Values::I32(v) => ("<i4", bytes(v, i32::to_le_bytes)),
+            Values::U32(v) => ("<u4", bytes(v, u32::to_le_bytes)),
+            Values::F32(v) => ("<f4", bytes(v, f32::to_le_bytes)),
+            Values::F64(v) => ("<f8", bytes(v, f64::to_le_bytes)),
+        };
+        let sides: String = self.shape.iter().map(|n| format!("{n},")).collect();
+        let mut header =
+            format!("{{'descr': '{kind}', 'fortran_order': False, 'shape': ({sides}), }}");
+        // The data starts at a multiple of 64 bytes.
+        while (header.len() + 11) % 64 != 0 {
+            header.push(' ');
+        }
+        header.push('\n');
+        out.write_all(b"\x93NUMPY\x01\x00")?;
+        out.write_all(&(header.len() as u16).to_le_bytes())?;
+        out.write_all(header.as_bytes())?;
+        out.write_all(&data)
+    }
+}
