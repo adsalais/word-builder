@@ -7,7 +7,7 @@ const USAGE: &str = "\
 world-builder [options]
   --seed N            world to make (42)
   --size EAST NORTH   extent in km, multiples of 256 (768 1280)
-  --spacing M         side of a cell in metres: 2000, 4000 or 8000 (2000)
+  --spacing M         side of a cell in metres: 1000, 2000, 4000 or 8000 (1000)
   --land SHARE        target share of land, 0.2 to 0.65 (0.5)
   --epochs N          steps of 2000 years (50)
   --out FILE          atlas to write, with a picture beside it (world.npz)";

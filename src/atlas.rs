@@ -128,9 +128,14 @@ impl Atlas {
         ];
         let strength = |c: usize| if river[c] { flow.q[c] / YEAR } else { 0.0 };
         let rain = &waters.climate.rain;
+        // Water reaches as far from a river on every grid.
+        let wide = g.detail() as isize;
+        let reach: Vec<(isize, isize)> = (-wide..=wide)
+            .flat_map(|y| (-wide..=wide).map(move |x| (y, x)))
+            .collect();
         let biome = g.each(|i, j| {
             let c = i * g.cols + j;
-            let sides = [(-1, 0), (0, -1), (0, 1), (1, 0)];
+            let sides = reach.iter().filter(|(y, x)| y.abs() + x.abs() <= wide);
             Place {
                 z: z[c],
                 slope: slope[c].0.hypot(slope[c].1),
@@ -145,7 +150,6 @@ impl Atlas {
                 salt: salt[c],
                 river: strength(c),
                 beside: sides
-                    .iter()
                     .filter_map(|&side| g.near(i, j, side))
                     .map(strength)
                     .fold(0.0, f64::max),

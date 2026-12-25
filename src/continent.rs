@@ -12,7 +12,8 @@ use std::f64::consts::PI;
 pub const MARGIN: f64 = 16000.0;
 /// Depth of water that keeps a bay open for the whole run.
 const STRAIT: f64 = 200.0;
-/// Plate boundaries are narrow. They are always sampled at this spacing.
+/// Plate boundaries are narrow. They are sampled at this spacing for every grid,
+/// which then shows the same continent.
 const REFERENCE: usize = 2000;
 
 pub struct Continent {
@@ -127,61 +128,107 @@ fn frame(grid: &Grid, size: [f64; 2], c: usize) -> f64 {
     x.min(y).min(size[0] - x).min(size[1] - y)
 }
 
+/// Carry a draft to cells `times` smaller, with small hills and harder rocks
+/// that its own cells cannot hold. On smooth ground the water would follow the
+/// axes of the grid, in parallel furrows.
+fn refine(seed: u64, wide: Draft, to: &Grid) -> Draft {
+    let times = to.detail();
+    let from = to.coarser(times);
+    let g = |key, spacing| to.noise(seed, key, spacing);
+    let (hills, grain) = (
+        [g(130, 5200.0), g(131, 2600.0)],
+        [g(132, 5700.0), g(133, 2500.0)],
+    );
+    let (mut height, mut rock) = (to.refine(times, &wide.height), to.refine(times, &wide.rock));
+    crate::grid::update(&mut height, |c, z| {
+        // Higher ground is rougher.
+        let rough = 0.3 + (*z / 900.0).clamp(0.0, 1.0);
+        *z += rough * (70.0 * hills[0][c] + 35.0 * hills[1][c]);
+    });
+    crate::grid::update(&mut rock, |c, v| {
+        *v = (*v + 0.4 * grain[0][c] + 0.3 * grain[1][c]).clamp(0.2, 1.7);
+    });
+    Draft {
+        height,
+        rock,
+        boundary: to.each(|i, j| wide.boundary[i / times * from.cols + j / times]),
+        motion: wide.motion,
+    }
+}
+
 /// Average heights, keep thin volcanic arcs, and take the rest at the centre.
 fn coarsen(fine: Draft, from: &Grid, to: &Grid) -> Draft {
     let times = from.rows / to.rows;
     if times == 1 {
         return fine;
     }
-    let block = |i: usize, j: usize| {
-        (0..times * times).map(move |k| (i * times + k / times) * from.cols + j * times + k % times)
-    };
-    let mean =
-        |v: &[f64]| to.each(|i, j| block(i, j).map(|c| v[c]).sum::<f64>() / (times * times) as f64);
     Draft {
-        height: mean(&fine.height),
-        rock: mean(&fine.rock),
+        height: to.average(times, |c| fine.height[c]),
+        rock: to.average(times, |c| fine.rock[c]),
         boundary: to.each(|i, j| {
             let half = times / 2;
+            let block = to.block(times, i * to.cols + j);
+            let inside: Vec<&Boundary> = block.map(|c| &fine.boundary[c]).collect();
             Boundary {
-                arc: block(i, j).any(|c| fine.boundary[c].arc),
-                score: block(i, j)
-                    .map(|c| fine.boundary[c].score)
-                    .fold(0.0, f64::max),
-                ..fine.boundary[(i * times + half) * from.cols + j * times + half]
+                arc: inside.iter().any(|b| b.arc),
+                score: inside.iter().map(|b| b.score).fold(0.0, f64::max),
+                ..*inside[half * times + half]
             }
         }),
         motion: fine.motion,
     }
 }
 
-/// Relief of folds much older than the run, worn down to parallel ridges.
-/// Quiet interiors far from today's plate boundaries keep only this grain.
+/// Relief much older than the run: folds worn down to broken ridges, and
+/// scattered hills elsewhere. Quiet interiors far from today's plate boundaries
+/// have no other.
 fn worn_folds(seed: u64, grid: &Grid) -> Vec<f64> {
-    // One direction for the whole map. Turning it with position would squeeze the
-    // ridges far from the origin. The warp below bends them instead.
-    let angle = PI * Random::new(&[seed, 124]).unit();
-    let warp = [
-        grid.noise(seed, 125, 190000.0),
-        grid.noise(seed, 126, 47000.0),
-    ];
-    let folds = [(27000.0, 380.0, 127), (14500.0, 150.0, 128)]
-        .map(|(wave, height, key)| (wave, height, grid.noise(seed, key, 1.4 * wave)));
-    let province = grid.noise(seed, 129, 210000.0);
+    // Two old collisions, each with its own direction and its own provinces.
+    // Where both left folds, they cross in domes and basins. Turning one
+    // direction with position would squeeze the ridges far from the origin.
+    let mut random = Random::new(&[seed, 124]);
+    let first = PI * random.unit();
+    let second = first + PI * random.uniform(0.25, 0.5);
+    let g = |key, spacing| grid.noise(seed, key, spacing);
+    let sets = [
+        (first, 129, 1400, [(27000.0, 330.0), (14500.0, 170.0)]),
+        (second, 135, 1410, [(19000.0, 260.0), (11000.0, 130.0)]),
+    ]
+    .map(|(angle, province, key, waves)| {
+        (
+            (angle.cos(), angle.sin()),
+            g(province, 170000.0),
+            // Bends at every scale, or the ridges would be ruled bands.
+            [
+                g(key + 1, 190000.0),
+                g(key + 2, 62000.0),
+                g(key + 3, 21000.0),
+            ],
+            waves.map(|(wave, height)| (wave, height, g(key + wave as u64, 1.5 * wave))),
+        )
+    });
+    let hills = [g(1420, 34000.0), g(1421, 15000.0), g(1422, 7000.0)];
     each(grid.cells(), |c| {
         let (x, y) = grid.place(c);
-        let along = x * angle.cos() + y * angle.sin() + 42000.0 * warp[0][c] + 9000.0 * warp[1][c];
-        let relief: f64 = folds
-            .iter()
-            .map(|(wave, height, gaps)| {
+        let mut relief = 0.0;
+        let mut bare = 1.0;
+        for ((east, north), province, bends, waves) in &sets {
+            // Only some provinces were ever folded.
+            let folded = ramp(0.3 + 1.5 * province[c]);
+            bare *= 1.0 - folded;
+            let along = x * east
+                + y * north
+                + 42000.0 * bends[0][c]
+                + 24000.0 * bends[1][c]
+                + 6500.0 * bends[2][c];
+            for (wave, height, gaps) in waves {
                 let crest = 0.5 + 0.5 * (2.0 * PI * along / wave).cos();
-                // Crests rise and plunge along strike. The gaps let rivers through.
-                let plunge = (0.6 + 0.9 * gaps[c]).clamp(0.0, 1.3);
-                height * plunge * (crest.powf(1.3) - 0.4)
-            })
-            .sum();
-        // Only some provinces were ever folded.
-        relief * 1.2 * ramp(0.4 + 1.5 * province[c])
+                // Crests rise and die out along strike. The gaps let rivers through.
+                let plunge = (0.35 + 1.5 * gaps[c]).clamp(0.0, 1.3);
+                relief += 1.2 * folded * height * plunge * (crest.powf(1.3) - 0.4);
+            }
+        }
+        relief + bare * (330.0 * hills[0][c] + 210.0 * hills[1][c] + 90.0 * hills[2][c])
     })
 }
 
@@ -195,13 +242,17 @@ impl Continent {
     /// `land` is the share of the map above the sea, lakes included.
     pub fn new(seed: u64, grid: &Grid, land: f64) -> Self {
         let size = [grid.cols, grid.rows].map(|n| (n - 2 * grid.pad) as f64 * grid.h);
-        let fine = grid.finer((grid.h as usize / REFERENCE).max(1));
         let Draft {
             height: z,
             rock,
             boundary,
             motion,
-        } = coarsen(draft(seed, &fine, size), &fine, grid);
+        } = if grid.detail() > 1 {
+            refine(seed, draft(seed, &grid.coarser(grid.detail()), size), grid)
+        } else {
+            let fine = grid.finer(grid.h as usize / REFERENCE);
+            coarsen(draft(seed, &fine, size), &fine, grid)
+        };
         let g = |key, spacing| grid.noise(seed, key, spacing);
 
         let coast = [

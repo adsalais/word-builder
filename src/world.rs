@@ -33,7 +33,7 @@ pub struct Settings {
     pub seed: u64,
     /// Extent to the east and to the north, in km.
     pub size: (usize, usize),
-    /// Side of a cell in metres: 2000, 4000 or 8000.
+    /// Side of a cell in metres: 1000, 2000, 4000 or 8000.
     pub spacing: usize,
     /// Target share of the map above the sea, lakes included.
     pub land: f64,
@@ -45,7 +45,7 @@ impl Settings {
         Settings {
             seed,
             size: (768, 1280),
-            spacing: 2000,
+            spacing: 1000,
             land: 0.5,
         }
     }
@@ -141,8 +141,8 @@ impl World {
             land,
         } = *settings;
         assert!(
-            [2000, 4000, 8000].contains(&spacing),
-            "cells of 2, 4 or 8 km"
+            [1000, 2000, 4000, 8000].contains(&spacing),
+            "cells of 1, 2, 4 or 8 km"
         );
         assert!((0.2..=0.65).contains(&land), "land share from 0.2 to 0.65");
         let fits = |side: usize| side % 256 == 0 && (512..=1536).contains(&side);
@@ -523,16 +523,13 @@ impl World {
             let work = self
                 .ice
                 .step(&self.grid, &z, &dry, &temp, &snow, &self.stock);
-            update(kept, |c, v| *v = v.min(self.stock[c] - work[c].lifted));
-            update(&mut self.stock, |c, v| {
-                *v += work[c].released - work[c].lifted
-            });
-            update(&mut self.z, |c, v| {
-                *v += work[c].released - work[c].lifted - work[c].cut
-            });
-            update(&mut melt, |c, v| {
-                *v += (work[c].runoff - snow[c]) * WINDOW / DT
-            });
+            for w in work {
+                let c = w.cell;
+                kept[c] = kept[c].min(self.stock[c] - w.lifted);
+                self.stock[c] += w.released - w.lifted;
+                self.z[c] += w.released - w.lifted - w.cut;
+                melt[c] += w.water * WINDOW / DT;
+            }
         }
         add(liquid, &melt);
     }
@@ -594,7 +591,9 @@ impl World {
             if sea[c] || beside[c] == 0.0 {
                 return 0.0;
             }
-            (self.waves[c] * self.erodibility[c] * 7.0).min((z[c] + 0.2).max(0.0))
+            // The shore moves back by as many metres on every grid.
+            let depth = 7.0 * grid.detail() as f64;
+            (self.waves[c] * self.erodibility[c] * depth).min((z[c] + 0.2).max(0.0))
         });
         let power = each(n, |c| {
             if lake[c] {
@@ -752,21 +751,27 @@ impl World {
 }
 
 /// Volcanoes along the arcs, and one hot spot with the motion of its plate.
-fn volcanoes(seed: u64, grid: &Grid, a: &Continent) -> (Vec<[f64; 2]>, [f64; 2], [f64; 2]) {
+fn volcanoes(seed: u64, ground: &Grid, a: &Continent) -> (Vec<[f64; 2]>, [f64; 2], [f64; 2]) {
+    // Chosen on the tuned grid, so that a finer one keeps the same places.
+    let times = ground.detail();
+    let grid = &ground.coarser(times);
     let n = grid.cells();
+    let height = grid.average(times, |c| a.height[c]);
+    let mask = grid.average(times, |c| a.mask[c]);
+    let boundary = |c: usize| a.boundary[grid.block(times, c).next().unwrap()];
     let best = |score: &dyn Fn(usize) -> Option<f64>| {
         (0..n)
             .filter_map(|c| Some((score(c)?, c)))
             .rev()
             .max_by(|a, b| a.0.total_cmp(&b.0))
     };
-    let inland = |c: usize| a.mask[c] > 0.9 && a.height[c] > 0.0;
+    let inland = |c: usize| mask[c] > 0.9 && height[c] > 0.0;
     let luck = grid.noise(seed, 81, 19000.0);
-    let mut free = each(n, |c| inland(c) && a.boundary[c].arc);
+    let mut free = each(n, |c| inland(c) && boundary(c).arc);
     let mut vents = Vec::new();
     while vents.len() < HOT_SPOT as usize {
         let score =
-            |c: usize| free[c].then(|| a.boundary[c].score + 0.22 * luck[c] + a.height[c] / 2400.0);
+            |c: usize| free[c].then(|| boundary(c).score + 0.22 * luck[c] + height[c] / 2400.0);
         let Some((_, c)) = best(&score) else { break };
         let (x, y) = grid.place(c);
         vents.push([x, y]);
@@ -776,13 +781,13 @@ fn volcanoes(seed: u64, grid: &Grid, a: &Continent) -> (Vec<[f64; 2]>, [f64; 2],
         });
     }
     let luck = grid.noise(seed, 82, 32000.0);
-    let quiet = |c: usize| (inland(c) && a.boundary[c].interior > 10000.0).then_some(luck[c]);
-    let anywhere = |c: usize| (a.mask[c] > 0.9).then_some(luck[c]);
+    let quiet = |c: usize| (inland(c) && boundary(c).interior > 10000.0).then_some(luck[c]);
+    let anywhere = |c: usize| (mask[c] > 0.9).then_some(luck[c]);
     let (_, c) = best(&quiet)
         .or_else(|| best(&anywhere))
         .expect("a world without land");
     let (x, y) = grid.place(c);
-    (vents, [x, y], a.motion[a.boundary[c].owner as usize])
+    (vents, [x, y], a.motion[boundary(c).owner as usize])
 }
 
 /// Bring the water of a lake to one level.

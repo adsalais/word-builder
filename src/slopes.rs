@@ -47,6 +47,7 @@ pub fn gravity(
         creep: zero(),
         received: zero(),
     };
+    let wander = grid.detail().pow(2) as f64;
     for _ in 0..3 {
         let grounds = each(z.len(), |c| {
             if z[c] <= level {
@@ -56,7 +57,7 @@ pub fn gravity(
                 // Thresholds at the scale of the grid, not angles of rock faces.
                 failure: (0.43 - 0.14 * (rock[c] - 1.0) - 0.10 * wet[c]).clamp(0.21, 0.56),
                 friction: (0.33 - 0.21 * wet[c]).clamp(0.12, 0.33),
-                creep: 0.006 + 0.012 * wet[c],
+                creep: (0.006 + 0.012 * wet[c]) * wander,
                 // Each of eight faces can spend at most one eighth of each budget.
                 bare: (-stock[c] / 8.0).exp() / 8.0,
                 soil: stock[c] / 8.0,
@@ -114,7 +115,7 @@ pub fn aquifer(
         (runoff[c] * years * (0.08 + 0.45 * perm[c])).min(120.0 + 240.0 * perm[c])
     });
     crate::grid::add(stock, &seeping);
-    for _ in 0..4 {
+    for _ in 0..4 * grid.detail().pow(2) {
         let head = |c: usize| {
             if sea[c] {
                 0.0

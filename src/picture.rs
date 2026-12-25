@@ -56,22 +56,6 @@ fn palette(stops: &[(f64, Color)], v: f64) -> Color {
     )
 }
 
-/// Read values between cell centres. `at` is in cells from the corner.
-fn between<const N: usize>(grid: &Grid, v: &[[f64; N]], at: (f64, f64)) -> [f64; N] {
-    let split = |v: f64, n: usize| {
-        let v = (v - 0.5).clamp(0.0, (n - 1) as f64);
-        let i = (v as usize).min(n - 2);
-        (i, v - i as f64)
-    };
-    let ((j, x), (i, y)) = (split(at.0, grid.cols), split(at.1, grid.rows));
-    let c = i * grid.cols + j;
-    std::array::from_fn(|k| {
-        let south = v[c][k] * (1.0 - x) + v[c + 1][k] * x;
-        let north = v[c + grid.cols][k] * (1.0 - x) + v[c + grid.cols + 1][k] * x;
-        south * (1.0 - y) + north * y
-    })
-}
-
 /// How far each place lies under the surface of a lake, negative on its banks.
 /// The outline then follows the ground instead of the cells.
 fn flooded(grid: &Grid, z: &[f32], water: &[f32]) -> Vec<[f64; 1]> {
@@ -153,7 +137,7 @@ impl Atlas {
             .for_each(|(y, row)| {
                 for (x, p) in row.iter_mut().enumerate() {
                     let up = (high - y) as f64 - 0.5;
-                    *p = between(grid, colors, ((x as f64 + 0.5) / scale, up / scale));
+                    *p = grid.between(|c| colors[c], ((x as f64 + 0.5) / scale, up / scale));
                 }
             });
         let mut canvas = Canvas { wide, high, pixels };
@@ -191,7 +175,7 @@ impl Atlas {
                     // Four samples smooth the shore.
                     let wet = [(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)]
                         .iter()
-                        .filter(|&&(dx, dy)| between(grid, &depth, at(dx, dy))[0] > 0.0)
+                        .filter(|&&(dx, dy)| grid.between(|c| depth[c], at(dx, dy))[0] > 0.0)
                         .count();
                     *p = mix(*p, LAKE_COLOR, wet as f64 / 4.0);
                 }

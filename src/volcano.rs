@@ -1,7 +1,8 @@
 //! Eruptions, and the lava that runs from them. Metres.
 
-use crate::grid::{AROUND, Grid, each};
+use crate::grid::Grid;
 use crate::random::Random;
+use rayon::prelude::*;
 use std::f64::consts::PI;
 
 pub struct Eruption {
@@ -58,29 +59,42 @@ impl Eruption {
 
 /// Let lava run down before it freezes. It stops on gentle slopes.
 pub fn run(grid: &Grid, z: &[f64], mut lava: Vec<f64>) -> Vec<f64> {
-    for _ in 0..4 {
+    for _ in 0..4 * grid.detail().pow(2) {
         let push = |a: usize, b: usize, k: usize| {
             (z[a] + lava[a] - z[b] - lava[b] - 0.055 * grid.reach(k)).max(0.0) / 16.0
         };
+        let cells = grid.touched(|c| lava[c] > 0.0);
         // What leaves each cell, and the part of the push it can afford.
-        let out = grid.each(|i, j| {
-            let c = i * grid.cols + j;
-            if lava[c] == 0.0 {
-                return (0.0, 0.0);
-            }
-            let sides = (0..8).filter_map(|k| Some((k, grid.near(i, j, AROUND[k])?)));
-            let total: f64 = sides.map(|(k, n)| push(c, n, k)).sum();
-            let part = (lava[c] / total.max(1e-12)).min(1.0);
-            (total * part, part)
-        });
-        let gain = grid.received(|a, b, k| {
-            if out[a].1 > 0.0 {
-                push(a, b, k) * out[a].1
-            } else {
-                0.0
-            }
-        });
-        lava = each(z.len(), |c| (lava[c] - out[c].0).max(0.0) + gain[c]);
+        let leaving: Vec<(f64, f64)> = cells
+            .par_iter()
+            .map(|&c| {
+                if lava[c] == 0.0 {
+                    return (0.0, 0.0);
+                }
+                let total: f64 = grid.sides(c).map(|(k, n)| push(c, n, k)).sum();
+                let part = (lava[c] / total.max(1e-12)).min(1.0);
+                (total * part, part)
+            })
+            .collect();
+        let mut parts = vec![0.0; z.len()];
+        for (&c, leaving) in cells.iter().zip(&leaving) {
+            parts[c] = leaving.1;
+        }
+        let gain: Vec<f64> = cells
+            .par_iter()
+            .map(|&c| {
+                grid.arrives(c, |a, b, k| {
+                    if parts[a] > 0.0 {
+                        push(a, b, k) * parts[a]
+                    } else {
+                        0.0
+                    }
+                })
+            })
+            .collect();
+        for ((&c, leaving), gain) in cells.iter().zip(&leaving).zip(&gain) {
+            lava[c] = (lava[c] - leaving.0).max(0.0) + gain;
+        }
     }
     lava
 }

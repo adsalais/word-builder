@@ -122,7 +122,7 @@ fn mix(v: &mut [f64]) {
 /// `temp` is the mean at sea level, `stored` the depth of the lakes. `dryness`
 /// from 0 to 1 sets how dry the sinking air is, world by world.
 pub fn climate(
-    grid: &Grid,
+    ground: &Grid,
     z: &[f64],
     sea: &[bool],
     stored: &[f64],
@@ -130,18 +130,27 @@ pub fn climate(
     lat: &[f64],
     dryness: f64,
 ) -> Climate {
-    let n = z.len();
+    // Wind passes over relief finer than the tuned grid without feeling it.
+    let times = ground.detail();
+    let grid = &ground.coarser(times);
+    let n = grid.cells();
+    let height = grid.average(times, |c| z[c].max(0.0));
+    let water = grid.average(times, |c| if sea[c] { 1.0 } else { 0.0 });
+    let water: Vec<bool> = water.iter().map(|&v| v >= 0.5).collect();
+    let warmth = grid.average(times, |c| temp[c]);
+    let north = grid.average(times, |c| lat[c]);
     // Warm air holds more vapour. Sinking air is dry.
     let room = each(n, |c| {
-        (0.045 * (temp[c] - 15.0)).exp().clamp(0.4, 1.7)
-            * (1.0 - 0.93 * dryness * zones::bump(lat[c], 25.0, 11.0))
+        (0.045 * (warmth[c] - 15.0)).exp().clamp(0.4, 1.7)
+            * (1.0 - 0.93 * dryness * zones::bump(north[c], 25.0, 11.0))
     });
     let seasons = [zones::SHIFT, -zones::SHIFT].map(|shift| {
         // In northern summer the belts move north. The thermal equator stays on
         // the map, so both seasons rain at its southern edge.
         let local = |c: usize| {
-            let blend = ((lat[c] - 12.0) / 12.0).clamp(0.0, 1.0);
-            (1.0 - blend) * (lat[c] - 0.5 * (shift + zones::SHIFT)).abs() + blend * (lat[c] - shift)
+            let lat = north[c];
+            let blend = ((lat - 12.0) / 12.0).clamp(0.0, 1.0);
+            (1.0 - blend) * (lat - 0.5 * (shift + zones::SHIFT)).abs() + blend * (lat - shift)
         };
         (
             each(n, |c| zones::belts(local(c))),
@@ -160,8 +169,8 @@ pub fn climate(
                 };
                 let air = Air {
                     grid,
-                    height: z,
-                    sea,
+                    height: &height,
+                    sea: &water,
                     room: &room,
                     rise,
                     source,
@@ -173,21 +182,21 @@ pub fn climate(
                 rain
             })
             .collect();
-        [0, 8].map(|first| each(n, |c| runs[first..first + 8].iter().map(|r| r[c]).sum()))
+        [0, 8].map(|first| {
+            let rain = each(n, |c| runs[first..first + 8].iter().map(|r| r[c]).sum());
+            ground.refine(times, &rain)
+        })
     };
     let first = fall(None);
-    let losses = each(n, |c| {
+    let losses = each(z.len(), |c| {
         if sea[c] {
             return (0.0, 0.0);
         }
-        let ground = zones::at_ground(temp[c], z[c], lat[c]);
-        let (potential, loss) = zones::evaporation((first[0][c] + first[1][c]) / 2.0, ground);
+        let warmth = zones::at_ground(temp[c], z[c], lat[c]);
+        let (potential, loss) = zones::evaporation((first[0][c] + first[1][c]) / 2.0, warmth);
         (loss, (stored[c] / 2000.0).min((potential - loss).max(0.0)))
     });
-    let source: Vec<f64> = losses
-        .iter()
-        .map(|(land, lake)| RECYCLED * land + lake)
-        .collect();
+    let source = grid.average(times, |c| RECYCLED * losses[c].0 + losses[c].1);
     let mut rain = fall(Some(&source));
     for season in &mut rain {
         crate::grid::update(season, |c, v| {
@@ -196,10 +205,10 @@ pub fn climate(
             }
         });
     }
-    let liquid = each(n, |c| {
+    let liquid = each(z.len(), |c| {
         let mean = (rain[0][c] + rain[1][c]) / 2.0;
-        let ground = zones::at_ground(temp[c], z[c], lat[c]);
-        (mean - zones::evaporation(mean, ground).1).max(0.0)
+        let warmth = zones::at_ground(temp[c], z[c], lat[c]);
+        (mean - zones::evaporation(mean, warmth).1).max(0.0)
     });
     Climate {
         rain,
