@@ -1,0 +1,119 @@
+<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Atlas des sédiments</title>
+<style>
+*{box-sizing:border-box}body{font:15px/1.5 system-ui;background:#0d2234;color:#ecf6f7;max-width:1370px;margin:2.5vw auto;padding:0 2vw}
+header,nav,section{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between;margin-bottom:12px}main{display:grid;grid-template-columns: minmax(0,1.7fr) minmax(330px,1fr);gap:18px}aside{background:#173449;border-radius:12px;padding:20px}canvas{width:100%;display:block;cursor:crosshair;touch-action:none;border:1px solid #335368;border-radius:12px}h1{font-size:clamp(23px,3vw,34px);margin:0}h2{font-size:21px;margin:5px 0}button,select{border:1px solid #4b6c7f;background:#173449;color:white;padding:8px 11px;border-radius:7px;cursor:pointer}button:hover{background:#27516a}small,p{color:#bad0d9}section{margin:12px 0}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:right;font-size:14px;padding:8px 3px;border-bottom:1px solid #315164}th:first-child,td:first-child{text-align:left}b{color:#78edd2}strong{color:#ffd37b}#bands{display:flex;gap:4px;padding-top:12px}#bands span{height:6px;flex:1}a{color:#b4d7e8}
+@media(max-width:850px){main{grid-template-columns:1fr}aside{padding:14px}}
+</style>
+<header><div><small>ATLAS 42 &nbsp; / &nbsp; 1 024 × 1 024 KM &nbsp; / &nbsp; NORD ↑</small><h1>Du bassin versant à la mer</h1></div>
+<nav><select id="when" aria-label="Crue"><option value="-1">Cumul des 8 crues</option></select>
+<select id="grain" aria-label="Matériau"><option value="-1">Toutes les particules</option><option value="0">Fines</option><option value="1">Graviers</option></select></nav></header>
+<main><div><canvas width="1440" height="1440" id="map"></canvas>
+<section><button id="world">Monde</button><button id="basin">Bassin amont</button><button id="zoom">Centrer et agrandir</button><button id="down">Suivre vers l’aval</button></section>
+<small>Cliquez sur un cours d’eau pour le sélectionner. La molette permet de zoomer et le glisser de déplacer la carte.</small>
+</div><aside><small id="where"></small><h2 id="title"></h2>
+<p id="info"></p><section id="up"></section>
+<table><thead><tr><th>Volume en m³</th><th>Fines</th><th>Graviers</th></tr></thead><tbody id="stats"></tbody></table>
+<p id="outlet"></p>
+<small>Le stock varie par dépôt ou par reprise de matériaux. Un signe négatif correspond à une perte nette. La retenue lacustre se situe après la sortie du tronçon.</small>
+<h2>Lecture de la carte</h2>
+<small>La couleur indique le volume sortant. Le filtre de matériau s’applique à la carte.</small>
+<div id="bands"></div><small>≤ 10 &nbsp; · &nbsp; 100 &nbsp; · &nbsp; 1 000 &nbsp; · &nbsp; 10 000 &nbsp; · &nbsp; > 10 000 m³</small>
+<p><b>Amont en vert</b> · <strong>Aval en jaune</strong> · tronçon sélectionné en blanc. Les passages sous le seuil de cartographie et à travers les lacs peuvent interrompre le trait.</p>
+<small id="totals"></small></aside></main>
+<script>
+const data=NETDATA;
+const $=id=>document.getElementById(id),canvas=$('map'),ctx=canvas.getContext('2d');
+const bytes=s=>Uint8Array.from(atob(s),x=>x.charCodeAt(0)).buffer;
+const coords=new Float32Array(bytes(data.points)),values=new Float64Array(bytes(data.values));
+const parents=data.graph.map(()=>[]);
+data.graph.forEach(([j],i)=>{if(j!==null)parents[j].push(i)});
+let selected=data.start,scale=1,cx=.5,cy=.5,when=-1,grain=-1;
+const bg=new Image();
+for(let i=1;i<=8;i++)$('when').add(new Option('Crue '+i,i-1));
+$('bands').innerHTML=data.palette.map(c=>'<span style="background:'+c+'"></span>').join('');
+const fmt=x=>x.toLocaleString('fr-FR',{maximumFractionDigits:2});
+function value(k,field,g,t=when){
+ const start=k*80+field*2+g;
+ if(t>=0)return values[start+t*10];
+ if(field===2)return values[start+70];
+ let sum=0;for(let i=0;i<8;i++)sum+=values[start+10*i];return sum
+}
+function volume(k){return grain<0?value(k,3,0)+value(k,3,1):value(k,3,grain)}
+function upstream(k){
+ const list=[k];
+ for(let i=0;i<list.length;i++)for(const p of parents[list[i]])list.push(p);
+ return list
+}
+function draw(){
+ if(!bg.naturalWidth)return;
+ const S=1440*scale;
+ ctx.setTransform(S,0,0,S,720-cx*S,720-cy*S);
+ ctx.fillStyle='#0d2234';ctx.fillRect(cx-1,cy-1,2,2);
+ ctx.drawImage(bg,0,0,1,1);
+ function stroke(k,color,width){
+  ctx.beginPath();
+  for(let i=k*34;i<k*34+34;i+=2)ctx.lineTo(coords[i],coords[i+1]);
+  ctx.lineWidth=width/S;ctx.strokeStyle=color;ctx.stroke()
+ }
+ const up=upstream(selected);
+ for(let k=0;k<data.graph.length;k++){
+  if(Math.abs(coords[k*34]-cx)>.5/scale+.01||Math.abs(coords[k*34+1]-cy)>.5/scale+.01)continue;
+  const v=volume(k),j=data.levels.reduce((n,t)=>n+(v>t),0);
+  stroke(k,data.palette[j],1.6+j*1.1)
+ }
+ for(const k of up)stroke(k,'#70e9c2',3.3);
+ let last=selected;
+ while(data.graph[last][0]!==null){last=data.graph[last][0];stroke(last,'#ffcb71',4)}
+ stroke(selected,'#0d2234',11);stroke(selected,'white',6);
+ ctx.beginPath();ctx.arc(coords[34*selected+16],coords[34*selected+17],11/S,0,2*Math.PI);ctx.strokeStyle='white';ctx.lineWidth=2/S;ctx.stroke();
+ $('title').textContent='Tronçon '+selected;
+ $('where').textContent=up.length+' TRONÇONS DANS LE BASSIN';
+ $('info').textContent=parents[selected].length+' arrivée(s) directe(s) · '+fmt(volume(selected))+' m³ sortants selon le filtre';
+ $('up').replaceChildren();
+ for(const k of parents[selected]){
+  let b=document.createElement('button');b.textContent='↑ '+k;b.onclick=()=>choose(k);$('up').append(b)
+ }
+ const dst=data.graph[selected][0];
+ $('down').disabled=dst===null;
+ const rows=['Apport amont','Érosion du substrat','Variation du stock','Sortie','Retenue lacustre','Transmis en aval'];
+ $('stats').innerHTML=rows.map((name,j)=>'<tr><td>'+name+'</td>'+[0,1].map(g=>{
+ let v=j===5?value(selected,3,g)-value(selected,4,g):value(selected,j,g);
+ if(j===2&&when>0)v-=value(selected,2,g,when-1);
+ return '<td>'+fmt(v)+'</td>'
+ }).join('')+'</tr>').join('');
+ $('outlet').textContent=(dst===null?'Exutoire':"Vers le tronçon "+dst)+' · '+data.graph[selected][1]+' cellule(s) de lac traversée(s) · fin du parcours au tronçon '+last;
+ const t=(when<0?data.summary.total_m3:data.summary.events_m3[when]).outlets;
+ $('totals').textContent='Ensemble des exutoires du monde · '+fmt(t.fines)+' m³ de fines et '+fmt(t.gravel)+' m³ de graviers.';
+}
+function choose(k){selected=k;if(scale>1){cx=coords[34*k+16];cy=coords[34*k+17]}draw()}
+$('down').onclick=()=>choose(data.graph[selected][0]);
+$('zoom').onclick=()=>{scale=Math.min(250,scale*6);choose(selected)};
+$('world').onclick=()=>{scale=1;cx=cy=.5;draw()};
+$('basin').onclick=()=>{
+ let l=1,r=0,b=1,t=0;
+ for(const k of upstream(selected))for(let i=k*34;i<k*34+34;i+=2){l=Math.min(l,coords[i]);r=Math.max(r,coords[i]);b=Math.min(b,coords[i+1]);t=Math.max(t,coords[i+1])}
+ cx=(l+r)/2;cy=(b+t)/2;scale=Math.min(250,.89/Math.max(r-l,t-b));draw()
+};
+$('when').onchange=e=>{when=+e.target.value;draw()};$('grain').onchange=e=>{grain=+e.target.value;draw()};
+function pointer(e){const r=canvas.getBoundingClientRect();return [(e.clientX-r.left)/r.width-.5,(e.clientY-r.top)/r.height-.5]}
+let drag=null;
+canvas.onpointerdown=e=>{drag=[...pointer(e),cx,cy];canvas.setPointerCapture(e.pointerId)};
+canvas.onpointermove=e=>{if(!drag)return;const [x,y]=pointer(e);cx=drag[2]+(drag[0]-x)/scale;cy=drag[3]+(drag[1]-y)/scale;draw()};
+canvas.onpointercancel=()=>drag=null;
+canvas.onpointerup=e=>{
+ const [x,y]=pointer(e);
+ if(drag&&Math.hypot(x-drag[0],y-drag[1])<.008){
+  let best=Infinity;
+  for(let i=0;i<coords.length;i+=2){
+    let d=(coords[i]-cx-x/scale)**2+(coords[i+1]-cy-y/scale)**2;
+    if(d<best){best=d;selected=Math.floor(i/34)}
+  }
+  draw()
+ }
+ drag=null
+};
+canvas.onwheel=e=>{e.preventDefault();const [x,y]=pointer(e),next=Math.max(1,Math.min(250,scale*Math.exp(-e.deltaY*.001)));
+cx+=x*(1/scale-1/next);cy+=y*(1/scale-1/next);scale=next;draw()};
+bg.onload=draw;bg.src='data:image/png;base64,'+data.bg;
+</script></html>

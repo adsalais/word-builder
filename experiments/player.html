@@ -1,0 +1,515 @@
+<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terrain et niveaux de détail</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10212c;color:#fff;font:15px system-ui}canvas{width:100%;height:100dvh;display:block;touch-action:none;cursor:grab}aside,nav{position:fixed;left:2.5%;background:#10222ce3;padding:16px 21px;border-radius:13px;border:1px solid #ffffff25;max-width:95%}aside{top:3%;pointer-events:none}h1{font-size:21px;margin:3px 0 7px}small{color:#bbced4;font-size:13px}nav{bottom:3%;display:flex;gap:10px;flex-wrap:wrap;align-items:center}button{background:#ffffff10;color:white;padding:8px 13px;border:1px solid #ffffff40;border-radius:8px;cursor:pointer}button.active{background:#a3e4cd;color:#163229}input{accent-color:#a3e4cd;max-width:28vw}#legend{display:none;margin:8px 0 0}#legend span{margin-right:10px}#legend span:before{content:'● ';color:var(--t)}@media(max-width:700px){aside,nav{padding:9px}h1{font-size:16px}button{padding:6px 9px}nav{gap:5px}}
+</style>
+<canvas></canvas><aside><small id="site"></small><h1 id="title">Vue à hauteur de joueur</h1><div id="info"></div><small id="hint">Glisser pour regarder · ZQSD ou flèches pour marcher</small>
+<div id="legend"><span style="--t:#56e6c1">2,5–10 cm</span><span style="--t:#5baafa">20 cm</span><span style="--t:#ffc564">40 cm</span><span style="--t:#fb8078">80 cm</span></div></aside>
+<nav><button id="player" class="active">Joueur</button><button id="feet">Sol</button><button id="overview">Survol</button><button id="levels">Couleurs LOD</button><button id="animate">Tester les raccords</button><input id="progress" type="range" min="0" max="3" step=".001" value="3" aria-label="Niveau de détail"><button id="reset">Recentrer</button></nav>
+<script>
+const meta=SCENEDATA;
+const liquid=new Float32Array(decode('LIQUID').buffer);
+const $=s=>document.getElementById(s), canvas=document.querySelector('canvas'), gl=canvas.getContext('webgl2',{antialias:true});
+$('site').textContent=meta.label+' · Graine '+meta.seed;
+if(!gl){$('title').textContent="Cette scène nécessite WebGL 2";throw Error('WebGL2')}
+const vert=`#version 300 es
+precision highp float;
+precision highp int;
+uniform highp sampler2D field, minerals, bedPalette, soilPalette, nearPalette;
+uniform vec3 camera, rightAxis, upAxis, forward;
+uniform vec2 lens;
+uniform float morph;
+uniform int stepSize, radius, outside;
+layout(location=0) in vec3 context;
+layout(location=1) in vec3 horizonNormal;
+out vec3 averaged;
+out vec3 local;
+out float detail;
+float elevation(ivec2 uv){
+ vec2 h=floor(texelFetch(field,uv,0).rg*255.+.5);
+ return (h.x+h.y*256.-32768.)*HEIGHT_UNIT*.001;
+}
+float parentZ(ivec2 id){
+  float z=elevation(id);
+  if(stepSize<8 && max(abs(id.x-512),abs(id.y-512))<=radius){
+    ivec2 shift=((id/stepSize)%2)*stepSize;
+    z=mix(.5*(elevation(id-shift)+elevation(id+shift)),z,morph);
+  }
+  return z;
+}
+float fineZ(ivec2 q){
+  // Quarter-cell coordinates. Evaluate the same two triangles as collision.
+  ivec2 id=q/4;
+  vec2 f=vec2(q%4)*.25;
+  float a=parentZ(id),b=parentZ(id+ivec2(1,0)),c=parentZ(id+ivec2(0,1)),d=parentZ(id+1);
+  float z=a*(1.-max(f.x,f.y))+d*min(f.x,f.y)+b*max(0.,f.x-f.y)+c*max(0.,f.y-f.x);
+  float bilinear=mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
+  vec2 xy=vec2(q-2048)*.025;
+  vec4 mat=textureLod(minerals,(xy*10.+128.5)/257.,0.);
+  vec2 w=xy+WORLD_PHASE.xy;
+  vec2 phase=w*(6.28318530718/256.);
+  float grit=sin(dot(phase,vec2(1304.,-774.))+sin(937.*phase.y))*cos(dot(phase,vec2(570.,1711.)));
+  float r=max(abs(xy.x),abs(xy.y));
+  float edge=max(4.*f.x*(1.-f.x),4.*f.y*(1.-f.y));
+  float amplitude=mix(.006,.002,mat.b)*mix(1.,.55,mat.a);
+  float dz=clamp(bilinear-z,-.006,.006)*(1.-.84*mat.g)+edge*amplitude*grit;
+  return z+dz*morph*(1.-smoothstep(4.5,10.,r));
+}
+void main(){
+ averaged=horizonNormal;
+ if(outside==2){
+  vec2 q=vec2(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.);
+  local=forward+q.x/lens.x*rightAxis+q.y/lens.y*upAxis;
+  detail=0.;gl_Position=vec4(q,0.,1.);return;
+ }
+ if(outside==1||outside>=3){local=context;detail=0.;}
+ else {
+  int extra=gl_VertexID-1050625;
+  ivec2 id=ivec2(gl_VertexID%1025,gl_VertexID/1025);
+  if(extra>=0){
+    ivec2 q=ivec2(extra%801,extra/801)-400;
+    local=vec3(vec2(q)*.025,fineZ(q+2048));
+  }else{
+    local=vec3(vec2(id-512)*.1,parentZ(id));
+  }
+  int dist=int(round(max(abs(local.x),abs(local.y))*10.));
+  detail=0.;
+  if(dist<448)detail=1.;
+  if(dist<352)detail=2.;
+  if(dist<288)detail=3.;
+  detail=min(detail,log2(8./float(stepSize))-(1.-morph));
+ }
+ vec3 delta=local-camera;
+ float d=dot(delta,forward);
+ gl_Position=vec4(dot(delta,rightAxis)*lens.x,dot(delta,upAxis)*lens.y,d*1.000005-.12,d);
+}`;
+const frag=`#version 300 es
+precision highp float;
+precision highp int;
+uniform highp sampler2D field, minerals, bedPalette, soilPalette, nearPalette;
+uniform vec3 camera;
+uniform highp int tint,outside,biome;
+in vec3 averaged;
+in vec3 local;
+in float detail;
+out vec4 color;
+float hash(vec3 p){
+ p=fract(p*vec3(.1031,.1030,.0973));
+ p+=dot(p,p.yzx+33.33);
+ return fract((p.x+p.y)*p.z);
+}
+float noise3(vec3 p){
+ vec3 i=floor(p),t=fract(p);t=t*t*(3.-2.*t);
+ vec3 a=vec3(1,0,0),b=a.yxz,c=a.yzx;
+ return mix(mix(mix(hash(i),hash(i+a),t.x),mix(hash(i+b),hash(i+b+a),t.x),t.y),
+ mix(mix(hash(i+c),hash(i+a+c),t.x),mix(hash(i+b+c),hash(i+b+a+c),t.x),t.y),t.z);
+}
+float grainHash(ivec3 cell,int period){
+  uvec3 p=uvec3((cell%period+period)%period);
+  uint k=p.x*1597334677u^p.y*3812015801u^p.z*2798796415u;
+  k=(k^(k>>16))*2246822519u;
+  return float(k^(k>>13))*(1./4294967296.);
+}
+float gritAt(vec3 w,int freq){
+  vec3 q=w*float(freq),f=fract(q);
+  f=f*f*(3.-2.*f);
+  ivec3 a=ivec3(floor(q)),x=ivec3(1,0,0),y=x.yxz,z=x.yzx;
+  int p=256*freq;
+  return mix(mix(mix(grainHash(a,p),grainHash(a+x,p),f.x),
+                 mix(grainHash(a+y,p),grainHash(a+x+y,p),f.x),f.y),
+             mix(mix(grainHash(a+z,p),grainHash(a+x+z,p),f.x),
+                 mix(grainHash(a+y+z,p),grainHash(a+x+y+z,p),f.x),f.y),f.z);
+}
+float h(ivec2 ij){
+ vec2 v=floor(texelFetch(field,clamp(ij,ivec2(0),ivec2(1024)),0).rg*255.+.5);
+ return (v.x+256.*v.y-32768.)*HEIGHT_UNIT*.001;
+}
+vec3 normalAt(ivec2 i){
+ ivec2 x=ivec2(1,0),y=ivec2(0,1);
+ return normalize(vec3(h(i-x)-h(i+x),h(i-y)-h(i+y),.2));
+}
+void main(){
+ if(outside==2){
+  vec3 ray=normalize(local);
+  vec3 sky=mix(vec3(.82,.88,.91),vec3(.18,.41,.66),sqrt(clamp(ray.z*1.65,0.,1.)));
+  vec3 uvw=ray/max(.04,ray.z)*2.6;
+  float cloud=.61*noise3(uvw)+.24*noise3(uvw*3.)+.15*noise3(uvw*9.);
+  sky=mix(sky,vec3(.98,.96,.93),smoothstep(.48,.74,cloud)*smoothstep(.06,.32,ray.z)*.74);
+  color=vec4(sky,1.);return;
+ }
+ if(outside==4){
+   vec3 view=normalize(camera-local);
+   float d=length(camera-local);
+   vec2 wave=local.xy*vec2(1.7,.52);
+   float a=noise3(vec3(wave,3.)), b=noise3(vec3(wave*3.4,6.));
+   float choppy=(a-.5)+.57*(b-.5)+.22*(noise3(vec3(wave*9.,0.))-.5);
+   vec3 norm=normalize(vec3(.24*choppy,.18*(b-.5),1.));
+   float fres=pow(1.-clamp(dot(view,norm),0.,1.),4.);
+   ivec2 ij=ivec2(round(local.xy*10.+512.));
+   float depth=mix(max(0.,local.z-h(ij)),3.,smoothstep(41.,51.,max(abs(local.x),abs(local.y))));
+   vec3 deep=biome==3?vec3(.035,.27,.39):vec3(.09,.28,.24);
+   vec3 water=mix(vec3(.37,.54,.46),deep,1.-exp(-depth*2.7));
+   water=mix(water,vec3(.67,.81,.94),.12+.75*fres);
+   water+=.17*choppy*(1.-smoothstep(30.,240.,d));
+   if(biome==3)water=mix(water,vec3(.91,.97,.99),.83*(1.-smoothstep(.01,.065,abs(depth-.038-.085*choppy))));
+   color=vec4(mix(water,vec3(.74,.83,.89),1.-exp(-d*.00043)),1.);return;
+ }
+ vec3 n=normalize(cross(dFdx(local),dFdy(local)));
+ if(outside!=3&&n.z<0.)n=-n;
+ float dist=length(camera-local);
+ if(outside==1)n=normalize(mix(n,normalize(averaged),.96*smoothstep(56.,210.,dist)));
+ vec2 uv=(local.xy*10.+512.5)/1025.;
+ vec2 prop=texture(field,uv).ba;
+ float fade=smoothstep(42.,51.,max(abs(local.x),abs(local.y)));
+ float shade=mix(prop.y,.76,fade);
+ vec4 mat=texture(minerals,(local.xy*10.+128.5)/257.);
+ float nearWeight=1.-smoothstep(9.,12.7,max(abs(local.x),abs(local.y)));
+ float crack=mat.g*nearWeight;
+ float hard=mix(prop.x,mat.r,nearWeight);
+ float mantle=mat.b*nearWeight;
+ if(dist<34. && outside==0){
+   vec2 f=local.xy*10.+512.;ivec2 a=ivec2(floor(f));f=fract(f);
+   vec3 sm=mix(mix(normalAt(a),normalAt(a+ivec2(1,0)),f.x),
+   mix(normalAt(a+ivec2(0,1)),normalAt(a+ivec2(1,1)),f.x),f.y);
+   sm=normalize(sm);
+   float bend=smoothstep(.04,.46,1.-dot(n,sm));
+   float preserve=clamp(.04*hard+.29*crack+.25*bend*hard,0.,.58);
+   preserve*=1.-.65*mantle;
+   if(biome==1)preserve*=.10;
+   n=normalize(mix(n,sm,(1.-preserve)*(1.-smoothstep(21.,34.,dist))));
+
+ }
+ float broad=mix(noise3(local*.42),.5,smoothstep(42.,180.,dist));
+ float grain=mix(noise3(local*7.+broad),.5,smoothstep(7.,42.,dist));
+ float speck=mix(noise3(local*66.),.5,smoothstep(3.,17.,dist));
+ float stone=clamp(mix(prop.x,.5,fade)+.45*(1.-n.z)+.53*(grain-.5),0.,1.);
+ vec3 scree=mix(vec3(.29,.25,.22),vec3(.62,.54,.42),broad);
+ vec3 slate=mix(vec3(.27,.29,.30),vec3(.72,.67,.58),mix(noise3(local*1.6),.5,smoothstep(25.,100.,dist)));
+ vec3 base=mix(scree,slate,smoothstep(.04,.54,stone));
+ float veins=sin(local.z*17.+local.x*2.7+local.y*1.9+6.*grain);
+ base*=.53+.47*grain+.40*speck+.055*veins*(1.-smoothstep(5.,30.,dist));
+ float rockSlope=n.z;
+ if(outside==0||outside==1){
+   float face=(1.-smoothstep(.42,.79,n.z))*(1.-smoothstep(230.,600.,dist));
+   if(face>0.){
+     vec3 dip=LOCAL_BEDS;
+     float height=local.z-dot(local.xy,dip.xy)+dip.z;
+     float crack=noise3(local*vec3(.46,.51,.092));
+     float bedding=height+.43*noise3(local*.14)+.13*crack;
+     float thin=sin(6.2831853*bedding/3.6);
+     float iron=noise3(vec3(bedding*.24,1.,2.));
+     float seam=smoothstep(.78,.99,thin)*(1.-smoothstep(70.,190.,dist));
+     vec3 cliff=mix(vec3(.29,.295,.31),vec3(.71,.55,.37),iron);
+     vec3 axis=local*vec3(.31,.31,.069);
+     float joint=abs(noise3(axis+.19*crack)-.5);
+     float split=(1.-smoothstep(.005,.068,joint))*(1.-smoothstep(80.,160.,dist));
+     float grit=noise3(local*3.1+crack)-.5;
+     cliff*=.73+.72*crack+.37*grit-.23*seam-.36*split;
+     shade=mix(shade,.92,face*.65);
+     base=mix(base,cliff,face);
+     vec3 rough=vec3(crack,noise3(local*.53+1.),thin)-vec3(.5,.5,0.);
+     n=normalize(n+face*rough*vec3(.58,.58,.23));
+   }
+ }
+ if(outside==3){
+  if(dot(averaged,averaged)>.1)n=normalize(mix(n,normalize(averaged),.92));
+  vec3 dip=LOCAL_BEDS;
+  float bed=local.z-dot(local.xy,dip.xy)+dip.z+.028*grain+.05*broad;
+  float seam=sin(26.*bed+1.6*noise3(local*2.));
+  float strata=smoothstep(.78,.97,seam)*(1.-smoothstep(8.,25.,dist));
+  base=mix(slate,vec3(.58,.47,.35),.23+.16*sin(8.*bed))*(.60+.49*grain+.39*speck-.14*strata);
+  float weather=clamp(.38+.31*n.z+.16*n.x+.54*(broad-.5),0.,1.);
+  float pits=noise3(local*18.+grain);
+  float stain=noise3(local*vec3(3.2,3.2,.65)+pits*.38);
+  base=mix(base,base*vec3(1.19,1.04,.83),weather*smoothstep(.22,.71,stain));
+  base*=.88+.23*stain+.15*(pits-.5);
+  vec3 rough=vec3(pits,noise3(local*18.+9.),noise3(local*18.+26.))-.5;
+  n=normalize(n+rough*(.17+.36*weather)*(1.-smoothstep(6.,21.,dist)));
+  float relief=local.z-h(ivec2(round(local.xy*10.+512.)));
+  float exposed=smoothstep(.03,1.3,relief);
+  float seamDepth=noise3(vec3(bed*.68,2.,4.));
+  base*=.74+.58*seamDepth+.12*noise3(local*.67);
+  shade=mix(.21+.79*shade,.95,exposed)*(.50+.50*smoothstep(-.7,.3,n.z));
+ }
+ if(biome==1){
+   float snow=clamp(.17+.85*n.z+.38*(grain-.5)+.43*(broad-.55),0.,1.);
+   float cover=smoothstep(.43,.78,rockSlope+.28*(noise3(local*.42)-.5)+.22*(broad-.5));
+   cover=mix(cover,1.,smoothstep(8.,65.,ICE_DEPTH));
+   vec3 frost=mix(vec3(.17,.5,.68),vec3(.69,.78,.85),snow)*(.78+.18*grain+.11*speck);
+   base=mix(mix(base,vec3(.21,.24,.28),.48),frost,cover);
+   shade=.21+.79*shade;
+ }else if(biome==2){
+   float oxide=smoothstep(.39,.89,broad+.32*(grain-.5));
+   base=mix(vec3(.14,.14,.16),vec3(.36,.217,.151),oxide)*(.52+.73*grain+.26*speck+.075*veins);
+ }else if((biome==3||biome==4)&&outside==0){
+   float beach=biome==3?1.:.48;
+   base=mix(base,vec3(.84,.72,.51)*(.7+.26*grain+.22*speck),beach*(1.-stone*.67));
+   if(biome==3)base*=.61+.39*smoothstep(.02,.18,local.z+.025*grain);
+ }
+ // Filter millimetre bands against the pixel footprint before perturbing normals.
+ float footprint=max(length(dFdx(local)),length(dFdy(local)));
+ float visibility=1.-smoothstep(3.,11.,dist);
+ vec2 atlasUV=(local.xy/64.+64.5)/129.;
+ vec4 localRock=mix(texture(bedPalette,atlasUV),texture(nearPalette,(local.xy*5.+64.5)/129.),nearWeight);
+ vec4 lith=mix(localRock,texture(soilPalette,atlasUV),outside==3?0.:max(mantle,1.-smoothstep(.04,.54,stone)));
+ if(biome!=1)base*=mix(vec3(1.),lith.rgb/.60,.66);
+ float roughness=lith.a;
+ if(visibility>0.){
+   vec3 w=local+WORLD_PHASE;
+   vec3 dip=LOCAL_BEDS;
+   float bed=local.z-dot(local.xy,dip.xy)+dip.z;
+   float fleck=gritAt(w,85);
+   float thin=sin(bed*790.+4.*fleck);
+   float coarse=1.-smoothstep(.004,.012,footprint);
+   float fine=1.-smoothstep(.001,.0035,footprint);
+   float seam=smoothstep(.79,.99,thin)*crack*coarse;
+   vec3 grains=vec3(fleck,gritAt(w,97),gritAt(w,110))-.5;
+   grains=grains*coarse+.45*fine*(vec3(gritAt(w,405),gritAt(w,380),gritAt(w,430))-.5);
+   roughness=biome==1?.31:clamp(lith.a+.10*mantle+.08*crack-.08*mat.a,.25,.92);
+   float weather=mix(.82,1.,mat.a);
+   float patches=.54+.5*broad+.32*grain;
+   float strength=biome==1?.25:.30+.14*roughness;
+   vec3 ripple=grains*strength*patches*weather+vec3(-dip.xy,1.)*.13*seam;
+   n=normalize(n+visibility*(ripple-n*dot(n,ripple)));
+   base*=1.+visibility*(.135*grains.x-.11*seam);
+ }
+ float sun=max(0.,dot(n,normalize(vec3(1.,-1.,.74))));
+ vec3 lit=base*(vec3(.44,.55,.69)*(.56+.44*n.z)*(.48+.58*shade)+vec3(1.14,.99,.78)*sun*shade);
+ if(outside==3){
+   float skylight=max(0.,dot(n,normalize(vec3(-.72,.23,.54))));
+   lit+=base*vec3(.46,.51,.56)*skylight*shade;
+ }
+ vec3 halfLight=normalize(normalize(camera-local)+normalize(vec3(1.,-1.,.74)));
+ lit+=vec3(.76,.87,1.)*visibility*shade*sun*(1.-roughness)*.22*pow(max(0.,dot(n,halfLight)),mix(80.,8.,roughness));
+ vec3 sky=vec3(.70,.79,.87);
+ vec3 rgb=mix(lit,sky,1.-exp(-dist*.00019-.30*(1.-exp(-dist*.011))));
+ if(tint==1 && outside==0){
+   vec3 col=mix(vec3(.98,.50,.47),vec3(1.,.77,.38),min(detail,1.));
+   col=mix(col,vec3(.36,.67,.98),clamp(detail-1.,0.,1.));
+   col=mix(col,vec3(.34,.9,.76),max(0.,detail-2.));
+   rgb=col*(.45+.53*sun);
+ }
+ color=vec4(rgb,1.);
+}`;
+function indices(stage,rings,n=1025){
+ const list=[];
+ for(let k=0;k<=stage;k++){
+  const [s,r]=rings[k],h=(k===stage?0:rings[k+1][1]);
+  for(let y=-r;y<r;y+=s)for(let x=-r;x<r;x+=s){
+   let H=x>=-h&&x<h,V=y>=-h&&y<h;
+   if(H&&V)continue;
+   const a=(y+(n>>1))*n+x+(n>>1),b=a+s,c=a+n*s,d=c+s;
+   if(H&&y===h) list.push(a,(a+b)/2,d,(a+b)/2,b,d);
+   else if(V&&x+s===-h)list.push(b,(b+d)/2,a,(b+d)/2,d,a);
+   else list.push(a,b,d);
+   if(H&&y+s===-h)list.push(d,(d+c)/2,a,(d+c)/2,c,a);
+   else if(V&&x===h)list.push(c,(c+a)/2,d,(c+a)/2,a,d);
+   else list.push(a,d,c);
+  }
+ }
+ return Uint32Array.from(list);
+}
+// PERF (Rust): cache reusable transition indices and benchmark the two inner rings.
+function displayIndices(stage,rings){
+ if(stage!==3)return indices(stage,rings);
+ const layout=rings.map(([s,r])=>[4*s,4*r]).concat([[2,400],[1,224]]);
+ const result=indices(5,layout,4097);
+ for(let i=0;i<result.length;i++){
+   const x=result[i]%4097,y=Math.floor(result[i]/4097);
+   result[i]=(x%4||y%4)?1050625+(y-1648)*801+x-1648:(y/4)*1025+x/4;
+ }
+ return result;
+}
+function decode(s){return Uint8Array.from(atob(s),c=>c.charCodeAt(0))}
+const map=decode('HEIGHTS'), context=new Float32Array(decode('HORIZON').buffer), remote=new Uint32Array(decode('INDEXES').buffer);
+const rocks=new Float32Array(decode('BOULDERS').buffer);
+const nodes=new Uint32Array(decode('OCTNODES').buffer),refs=new Uint32Array(decode('OCTREFS').buffer);
+const program=gl.createProgram();
+function compile(kind,source){
+ const shader=gl.createShader(kind);gl.shaderSource(shader,source);gl.compileShader(shader);
+ if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(shader));
+ gl.attachShader(program,shader)
+}
+compile(gl.VERTEX_SHADER,vert);compile(gl.FRAGMENT_SHADER,frag);gl.linkProgram(program);
+if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+gl.useProgram(program);
+const U=name=>gl.getUniformLocation(program,name);
+gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1025,1025,0,gl.RGBA,gl.UNSIGNED_BYTE,map);
+for(const p of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,p,gl.LINEAR);
+for(const p of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,p,gl.CLAMP_TO_EDGE);
+function buffer(kind,data){let b=gl.createBuffer();gl.bindBuffer(kind,b);gl.bufferData(kind,data,gl.STATIC_DRAW);return b}
+gl.activeTexture(gl.TEXTURE1);
+gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,257,257,0,gl.RGBA,gl.UNSIGNED_BYTE,decode('MINERALS'));
+for(const p of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,p,gl.LINEAR);
+for(const p of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,p,gl.CLAMP_TO_EDGE);
+gl.uniform1i(U('minerals'),1);
+for(const [unit,name,data] of [[2,'bedPalette',decode('ROCK_PALETTE')],[3,'soilPalette',decode('SOIL_PALETTE')],[4,'nearPalette',decode('NEAR_PALETTE')]]){
+ gl.activeTexture(gl.TEXTURE0+unit);
+ gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+ gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,129,129,0,gl.RGBA,gl.UNSIGNED_BYTE,data);
+ for(const p of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,p,gl.LINEAR);
+ for(const p of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,p,gl.CLAMP_TO_EDGE);
+ gl.uniform1i(U(name),unit);
+}
+gl.activeTexture(gl.TEXTURE0);
+const stoneLight=buffer(gl.ARRAY_BUFFER,new Int8Array(decode('STONE_LIGHT').buffer));
+const displayCounts=[];
+const faces=meta.levels.map(({level,triangles})=>{
+ const idx=displayIndices(level,meta.rings);
+ displayCounts.push(idx.length/3);
+ if(level!==3&&idx.length!==3*triangles)throw Error('Maillage incomplet');
+ return buffer(gl.ELEMENT_ARRAY_BUFFER,idx)
+});
+const edge=buffer(gl.ELEMENT_ARRAY_BUFFER,remote);
+const waterBuffer=buffer(gl.ARRAY_BUFFER,liquid);
+const rockBuffer=buffer(gl.ARRAY_BUFFER,rocks),contextBuffer=buffer(gl.ARRAY_BUFFER,context);gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
+gl.enable(gl.DEPTH_TEST);
+gl.clearColor(.79,.855,.89,1);
+let player=true,angle=.67,pitch=-.22,zoom=112,X=0,Y=0,tint=false,lod=3,animation=0;
+function height(x,y){
+ let u=512+x*10,v=512+y*10,i=Math.floor(u),j=Math.floor(v),n=4*(j*1025+i);
+ u-=i;v-=j;
+ function h(k){return (map[n+k]+256*map[n+k+1]-32768)*HEIGHT_UNIT*.001}
+ return h(0)*(1-Math.max(u,v))+h(4104)*Math.min(u,v)+h(4)*Math.max(0,u-v)+h(4100)*Math.max(0,v-u)
+}
+// Query both vertical children along the player's column. Shared faces can
+// occur in several leaves, so test each candidate triangle only once.
+function rockHits(x,y){
+ const ids=new Set(), hits=[];
+ function visit(node,cx,cy,r){
+  const mask=nodes[node*3],first=nodes[node*3+1];
+  if(!mask){
+   for(let i=0;i<nodes[node*3+2];i++)ids.add(refs[first+i]);
+   return
+  }
+  let index=first;
+  for(let i=0;i<8;i++)if(mask&(1<<i)){
+   if((i&3)===Number(x>=cx)+2*Number(y>=cy))
+    visit(index,cx+(i&1?r:-r)/2,cy+(i&2?r:-r)/2,r/2);
+   index++
+  }
+ }
+ visit(0,0,0,51.2);
+ for(const id of ids){
+  const k=id*9,a=rocks[k],b=rocks[k+1],c=rocks[k+2];
+  const u=rocks[k+3]-a,v=rocks[k+4]-b,w=rocks[k+6]-a,t=rocks[k+7]-b;
+  const det=u*t-v*w;
+  if(Math.abs(det)<1e-10)continue;
+  const s=((x-a)*t-(y-b)*w)/det,q=((y-b)*u-(x-a)*v)/det;
+  if(s>=0&&q>=0&&s+q<=1)hits.push([c+s*(rocks[k+5]-c)+q*(rocks[k+8]-c),det>0]);
+ }
+ return hits
+}
+function footing(x,y,previous){
+ let z=height(x,y);
+ const hits=rockHits(x,y);
+ for(const [h,top] of hits)if(top&&h<=previous+.32)z=Math.max(z,h);
+ if(z>previous+.32)return null;
+ // Reject a ceiling inside the body or a foot embedded in a solid.
+ let winding=0;
+ for(const [h,top] of hits)if(h>z+.0001){
+  if(h<z+1.75)return null;
+  winding+=top?1:-1
+ }
+ return winding===0?z:null
+}
+let ground=height(0,0);
+// Move each shard rigidly with its support sample. Collision keeps the original buffer.
+const chipStart=rocks.length-meta.chip_triangles*9;
+const moving=rocks.slice(chipStart);
+let lastLod=3;
+function moveChips(stage,t){
+ if(lastLod===lod||!meta.chips)return;
+ const from=meta.shifts[Math.max(0,stage-1)],to=meta.shifts[stage];
+ const stride=moving.length/meta.chips;
+ for(let i=0;i<meta.chips;i++){
+  const dz=((1-t)*from[i]+t*to[i])/8000;
+  for(let k=i*stride+2;k<(i+1)*stride;k+=3)moving[k]=rocks[chipStart+k]+dz;
+ }
+ gl.bufferSubData(gl.ARRAY_BUFFER,chipStart*4,moving);
+ lastLod=lod
+}
+function draw(){
+ const stage=Math.ceil(lod),f=stage===0?1:lod-stage+1;
+ const cos=Math.cos(angle),sin=Math.sin(angle),up=Math.sin(pitch),p=Math.cos(pitch);
+ const forward=[p*cos,p*sin,up];
+ const eye=player?[X,Y,ground+1.65]:forward.map(q=>-q*zoom);
+ gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+ gl.uniform3fv(U('camera'),eye);gl.uniform3fv(U('rightAxis'),[sin,-cos,0]);
+ gl.uniform3fv(U('upAxis'),[-cos*up,-sin*up,p]);gl.uniform3fv(U('forward'),forward);
+ let lens=player?1.63:1.55*Math.min(1,canvas.width/canvas.height);
+ gl.uniform2f(U('lens'),lens*canvas.height/canvas.width,lens);
+ gl.uniform1i(U('biome'),meta.site==='mer'?3:meta.site==='riviere'?4:meta.ice_m>1?1:meta.lava_m>10?2:0);
+ gl.uniform1i(U('tint'),+tint);gl.uniform1i(U('stepSize'),meta.rings[stage][0]);gl.uniform1i(U('radius'),meta.rings[stage][1]);
+ gl.uniform1f(U('morph'),f*f*(3-2*f));
+ gl.uniform1i(U('outside'),2);gl.disableVertexAttribArray(0);gl.depthMask(false);gl.drawArrays(gl.TRIANGLES,0,3);gl.depthMask(true);
+ gl.bindBuffer(gl.ARRAY_BUFFER,contextBuffer);gl.vertexAttribPointer(0,3,gl.FLOAT,false,24,0);
+ gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,3,gl.FLOAT,false,24,12);
+ gl.uniform1i(U('outside'),1);gl.enableVertexAttribArray(0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,edge);
+ gl.drawElements(gl.TRIANGLES,remote.length,gl.UNSIGNED_INT,0);
+ gl.disableVertexAttribArray(1);
+ gl.uniform1i(U('outside'),0);gl.disableVertexAttribArray(0);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,faces[stage]);
+ gl.drawElements(gl.TRIANGLES,3*displayCounts[stage],gl.UNSIGNED_INT,0);
+ gl.uniform1i(U('outside'),3);gl.enableVertexAttribArray(0);
+ gl.bindBuffer(gl.ARRAY_BUFFER,stoneLight);gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,3,gl.BYTE,true,4,0);
+ gl.bindBuffer(gl.ARRAY_BUFFER,rockBuffer);moveChips(stage,f*f*(3-2*f));gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
+ gl.drawArrays(gl.TRIANGLES,0,rocks.length/3);gl.disableVertexAttribArray(1);
+ if(liquid.length){
+  gl.uniform1i(U('outside'),4);gl.bindBuffer(gl.ARRAY_BUFFER,waterBuffer);gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
+  gl.drawArrays(gl.TRIANGLES,0,liquid.length/3);
+ }
+ $('info').textContent=(player?'Œil à 1,65 m':'Zone de 102,4 m')+' · '+(stage===3?'2,5–10':meta.rings[stage][0]*10)+' cm · '+(displayCounts[stage]+meta.rock_triangles).toLocaleString('fr-FR')+' triangles locaux';
+ $('progress').value=lod;
+}
+function resize(){const s=Math.min(devicePixelRatio,1.75);canvas.width=canvas.clientWidth*s;canvas.height=canvas.clientHeight*s;gl.viewport(0,0,canvas.width,canvas.height);draw()}
+function stop(){cancelAnimationFrame(animation);animation=0;$('animate').textContent='Tester les raccords'}
+function view(first){
+ stop();player=first;angle=player ? meta.angle:1.28;pitch=player?meta.pitch:-1.1;zoom=112;X=Y=0;ground=height(0,0);lod=3;
+ $('player').classList.toggle('active',player);$('overview').classList.toggle('active',!player);
+ $('title').textContent=player?'Vue à hauteur de joueur':'Raccords des maillages';
+ $('hint').textContent=player?'Glisser pour regarder · ZQSD ou flèches sur 3 m autour du centre':'Glisser pour tourner · Molette pour zoomer';
+ draw()
+}
+$('player').onclick=()=>view(true);$('overview').onclick=()=>view(false);$('reset').onclick=()=>view(player);
+$('feet').onclick=()=>{view(true);pitch=-.87;draw()};
+$('levels').onclick=()=>{tint=!tint;$('levels').classList.toggle('active',tint);$('legend').style.display=tint?'block':'none';draw()};
+$('progress').oninput=e=>{let v=+e.target.value;if(player)view(false);stop();lod=v;draw()};
+$('animate').onclick=()=>{
+ if(animation){stop();return}
+ if(player)view(false);
+ $('animate').textContent='Pause';
+ let start=performance.now(),from=lod;
+ function tick(now){
+   let t=(now-start)/450;
+   lod=Math.min(3,Math.abs(from-t));draw();
+   if(t<from+3)animation=requestAnimationFrame(tick);else stop()
+ }
+ animation=requestAnimationFrame(tick)
+};
+let drag;
+canvas.onpointerdown=e=>{drag=e;canvas.setPointerCapture(e.pointerId)};
+canvas.onlostpointercapture=()=>drag=null;
+canvas.onpointermove=e=>{if(drag){angle+=(e.clientX-drag.clientX)*.006;pitch=Math.max(-1.56,Math.min(player ? .95:-.15,pitch+(e.clientY-drag.clientY)*.005));drag=e;draw()}};
+canvas.onwheel=e=>{if(!player){e.preventDefault();zoom=Math.max(42,Math.min(250,zoom*Math.exp(.001*e.deltaY)));draw()}};
+let held=new Set(),last=0;
+function walk(now){
+ let dt=Math.min(.05,(now-last)/1000);last=now;
+ if(!held.size)return;
+ if(player){
+ const axis=(a,b)=>+a.some(k=>held.has(k)) - +b.some(k=>held.has(k));
+ let f=axis(['arrowup','z','w'],['arrowdown','s']),r=axis(['arrowright','d'],['arrowleft','q','a']);
+ let step=1.8*dt/Math.max(1,Math.hypot(f,r));
+ const ox=X,oy=Y; X+=(f*Math.cos(angle)+r*Math.sin(angle))*step;Y+=(f*Math.sin(angle)-r*Math.cos(angle))*step;
+ let factor=Math.max(1,Math.hypot(X,Y)/3);X/=factor;Y/=factor;
+ const next=footing(X,Y,ground);
+ if(next===null){X=ox;Y=oy}else ground=next;
+ draw()
+ }
+ requestAnimationFrame(walk)
+}
+window.onkeydown=e=>{if(player&&['arrowup','arrowdown','arrowright','arrowleft','w','a','z','q','s','d'].includes(e.key.toLowerCase())){e.preventDefault();if(!held.size)requestAnimationFrame(walk);held.add(e.key.toLowerCase())}};
+window.onkeyup=e=>held.delete(e.key.toLowerCase());window.onblur=()=>held.clear();
+window.onresize=resize;resize();view(true);
+</script></html>

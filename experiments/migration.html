@@ -1,0 +1,58 @@
+<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Huit crues · Cycle des sédiments</title>
+<style>
+*{box-sizing:border-box}body{background:#102333;color:#f1f5f7;margin:4vw auto;max-width:1180px;width:94%;font:16px/1.5 system-ui}h1{font-size:clamp(23px,3vw,38px);margin:0}small,p{color:#c0d3de}main{display:grid;grid-template-columns:1fr 1.08fr;gap:3vw}canvas{width:100%;display:block}section{display:flex;align-items:center;gap:15px;margin:20px auto}button{background:#95e1cc;color:#102333;border:none;padding:9px 16px;border-radius:6px;cursor:pointer}input{flex:1;min-width:60px;accent-color:#95e1cc}strong{font-size:24px;color:#95e1cc}aside{padding:18px;background:#1a3447;border-radius:10px}#legend{color:#ffdc84}@media(max-width:800px){main{grid-template-columns:1fr}section{gap:7px}}
+</style>
+<small>ATLAS 42 &nbsp; / &nbsp; TRONÇON 3248 &nbsp; / &nbsp; VUE VERS LE NORD ↑</small>
+<h1>Comment les dépôts modifient la crue suivante</h1>
+<section><button id="prev">−</button><input id="epoch" aria-label="Nombre de crues" type="range" min="0" max="8" value="8"><button id="next">+</button><b id="counter"></b></section>
+<main><div><canvas id="map" width="500" height="500"></canvas>
+<p>1 km × 1 km · maille de 2 m<br><span id="legend">Axe initial en jaune</span> · coupe en blanc</p></div>
+<div><aside>Déplacement à la coupe &nbsp; <strong id="offset"></strong><br>Résistance fixe &nbsp; <strong id="fixed"></strong><br>Longueur du tronçon &nbsp; <strong id="length"></strong></aside>
+<h3>Profil transversal à position fixe</h3>
+<canvas id="section" width="650" height="290"></canvas>
+<p>Le profil initial apparaît en pointillés. L’axe horizontal mesure la distance à l’axe initial, positive vers la rive gauche. Les hauteurs sont amplifiées. Le zéro vertical suit la cote initiale au centre de la coupe.</p>
+<h3>Matériaux dans la même coupe</h3>
+<canvas id="material" width="650" height="202"></canvas>
+<p><span style="color:#f3d996">Fines</span> et <span style="color:#d28756">graviers</span> en mètres à gauche. Résistance relative en blanc, de 0 à 1 à droite. Les pointillés indiquent la résistance initiale.</p>
+<small>Le curseur isole la géométrie du chenal. Le modèle impose le corridor et les jonctions. Les dépôts et retraits de matière du calcul hydraulique sont comptabilisés séparément.</small></div></main>
+<h3>Bilan de la crue sur tout le tronçon</h3>
+<aside id="ledger"></aside>
+<p>Les volumes sont calculés dans des coupes fixes du chenal. La matière remobilisée est incluse dans l’érosion. L’export quitte le tronçon. Les apports des affluents tiennent compte de la décantation dans les lacs.</p>
+<script>
+const data=SERIESDATA,$=s=>document.getElementById(s);
+const images=data.images.map(src=>{let im=new Image();im.onload=draw;im.src='data:image/png;base64,'+src;return im});
+function path(ctx,pts,color,thickness=2){
+ ctx.beginPath();for(let [x,y] of pts)ctx.lineTo(x,y);ctx.strokeStyle=color;ctx.lineWidth=thickness;ctx.stroke()
+}
+function draw(){
+ const i=+$('epoch').value,s=data.states[i],g=$('map').getContext('2d'),c=$('section').getContext('2d');
+ if(images[i].naturalWidth){g.drawImage(images[i],0,0);path(g,data.reference,'#ffdc84');path(g,data.line,'white')}
+ $('counter').textContent=i+' / 8 crues';
+ $('offset').textContent=Math.abs(s.offset).toFixed(1)+' m';
+ $('fixed').textContent=Math.abs(s.fixed).toFixed(1)+' m';
+ const f=$('material').getContext('2d'),X=k=>342+(k-64)/32*s.width*2.87;
+ f.clearRect(0,0,650,202);f.save();f.beginPath();f.rect(55,0,574,184);f.clip();
+ for(let k=0;k<s.fine.length;k++){
+  const w=X(1)-X(0),x=X(k)-w/2,y=180-40*s.gravel[k];
+  f.fillStyle='#d28756';f.fillRect(x,y,w+.4,180-y);
+  f.fillStyle='#f3d996';f.fillRect(x,y-40*s.fine[k],w+.4,40*s.fine[k])
+ }
+ f.setLineDash([5,6]);path(f,[[55,180-160*data.states[0].hardness[0]],[629,180-160*data.states[0].hardness[0]]],'#dfdfdf',1);f.setLineDash([]);
+ path(f,s.hardness.map((a,k)=>[X(k),180-a*160]),'white',3);f.restore();
+ f.font='16px system-ui';f.fillStyle='#c0d3de';
+ for(const a of [0,2,4]){f.fillText(a+' m',8,184-40*a);f.fillText(a/4,630,184-40*a)}
+ const l=s.ledger,vol=a=>Math.round(a).toLocaleString('fr-FR')+' m³';
+ $('ledger').textContent=l?'Apport amont '+vol(l.input_m3)+' · érosion '+vol(l.cut_m3)+' · dont remobilisation '+vol(l.reworked_m3)+' · dépôt '+vol(l.deposited_m3)+' · export '+vol(l.export_m3):'État initial avant la première crue';
+ $('length').textContent=Math.round(s.length)+' m';
+ c.clearRect(0,0,650,290);c.font='16px system-ui';c.fillStyle='#b8d5df';
+ const y=z=>160-21*z;
+ for(let h of [-4,-2,0,2,4,6]){
+ path(c,[[55,y(h)],[637,y(h)]],h===0?'#62c5e0':'#355066',1);c.fillText(h+' m',5,y(h)+5)}
+ for(let x of [-100,-50,0,50,100])c.fillText(x+' m',55+(x+100)*2.87-23,280);
+ const curve=s=>s.section.map((z,k)=>[55+1.435*k,y(z)]);
+ c.setLineDash([6,5]);path(c,curve(data.states[0]),'#ffdc84');c.setLineDash([]);
+ path(c,curve(s),'#95e1cc',3)
+}
+$('prev').onclick=()=>{$('epoch').stepDown();draw()};$('next').onclick=()=>{$('epoch').stepUp();draw()};$('epoch').oninput=draw;draw()
+</script></html>

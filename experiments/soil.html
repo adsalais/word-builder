@@ -1,0 +1,33 @@
+<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Couverture du sol</title>
+<style>body{background:#121c25;color:#eff4ed;font:16px system-ui;margin:3vw auto;width:min(94vw,850px)}h1{font-size:23px;margin:.25em 0}small{color:#a7cbcd}img{width:100%;cursor:crosshair;touch-action:none}section{display:flex;gap:12px;flex-wrap:wrap;margin:15px 0}b{color:#addcca}span:before{content:'● ';color:var(--c)}#stats{position:sticky;top:0;padding:14px;background:#1f3543;font-variant-numeric:tabular-nums}button{border:0;border-radius:6px;padding:.7em;color:white;background:#2c414e;cursor:pointer}button.active{background:#ace7cd;color:#10212c}</style>
+<small>GÉOMORPHOLOGIE · 102,4 × 102,4 M · NORD EN HAUT</small>
+<h1>Régolithe et ruissellement</h1>
+<nav><button>Érosion et dépôts</button> <button>Ruissellement</button> <button>Couverture</button> <button>Apports régionaux</button></nav>
+<section id="legend"><span style="--c:#69829d">Roche peu couverte</span><span style="--c:#c08448">Graviers</span><span style="--c:#e8d998">Fines</span></section>
+<p>Survolez ou touchez la carte pour interroger une cellule de 10 cm.</p>
+<div id="stats"></div><img id="map"  alt="Carte des matériaux de surface">
+<p>Les fines et les graviers forment la couverture finale. L’altération mesure l’épaisseur de roche transformée sur place. La variation de hauteur indique le bilan des dépôts et des départs de matière.</p>
+<script>
+const grid=new Int16Array(Uint8Array.from(atob('GRIDDATA'),c=>c.charCodeAt(0)).buffer);
+const map=document.querySelector('#map');
+const sources=['CHANGEDATA','FLOWDATA','MAPDATA','REGIONALDATA'];
+const legend=document.querySelector('#legend');
+const labels=['<span style="--c:#ff7d39">Érosion</span><span style="--c:#44e3ca">Dépôt</span> Pendant la pluie et le courant · saturation à 40 mm','Bleu clair · cumul des sorties d’eau de chaque cellule, saturé à 200 mm',legend.innerHTML,'Eau transmise par les quatre niveaux régionaux au maillage de 10 cm · saturation à 100 mm'];
+let mode=0,X=512,Y=512;
+const buttons=Array.from(document.querySelectorAll('button'));
+buttons.forEach((b,j)=>b.onclick=()=>{
+ mode=j;map.src='data:image/png;base64,'+sources[j]; legend.innerHTML=labels[j];
+ buttons.forEach((btn,k)=>btn.classList.toggle('active',k===mode));read(X,Y)
+});
+function read(x,y){
+ X=x;Y=y;
+ const i=12*(y*1025+x)+(mode===3?8:mode===2?0:4);
+ document.querySelector('#stats').innerHTML=(mode===3?['Eau héritée','Relief régional','Effet local','Échange net d’eau']:mode===2?['Fines','Graviers','Altération','Variation totale']:['Variation pendant l’épisode','Transit','Infiltration','Eau restante']).map((v,k)=>v+' <b>'+grid[i+k]+' mm</b>').join(' · ');
+}
+buttons[0].click();
+map.onpointerdown=map.onpointermove=e=>{
+ const r=map.getBoundingClientRect(),at=t=>Math.max(0,Math.min(1024,Math.floor(t*1025)));
+ read(at((e.clientX-r.left)/r.width),at((e.clientY-r.top)/r.height));
+};
+</script></html>

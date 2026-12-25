@@ -1,0 +1,10 @@
+/target
+__pycache__/
+*.py[cod]
+/experiments/.venv/
+# Generated worlds are large and can be rebuilt from their seed.
+/experiments/data/
+/worlds/
+# Local settings and secrets.
+.env
+.env.*
