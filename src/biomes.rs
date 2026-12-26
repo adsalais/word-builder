@@ -36,9 +36,10 @@ pub const SEA_ICE: u8 = 19;
 pub const SWAMP: u8 = 20;
 pub const GLACIER: u8 = 21;
 pub const SEMI_DESERT: u8 = 22;
+pub const DRY_SCRUB: u8 = 23;
 
 /// Append only. The index is stored in the atlas.
-pub const BIOMES: [Biome; 23] = [
+pub const BIOMES: [Biome; 24] = [
     biome("ocean", [19, 59, 86]),
     biome("lake", [59, 164, 203]),
     biome("ice", [238, 246, 250]),
@@ -62,6 +63,7 @@ pub const BIOMES: [Biome; 23] = [
     biome("swamp", [112, 98, 62]),
     biome("glacier", [176, 212, 232]),
     biome("semi-desert", [214, 158, 98]),
+    biome("mediterranean scrub", [172, 144, 80]),
 ];
 
 /// One cell as the plants see it.
@@ -139,7 +141,9 @@ impl Place {
         }
         // The tide reaches far into the flat land of a delta.
         let tidal = self.shore && z < 12.0 || self.slope < 0.002 && z < 5.0;
-        if tidal && cold > 17.0 && wet > 0.3 {
+        // On a dry coast, mangroves need the fresh water of a river.
+        let fresh = self.river > 4.0 || self.beside > 40.0;
+        if tidal && cold > 17.0 && (wet > 0.4 || fresh) && !self.salt {
             return MANGROVE;
         }
         if self.swamp && warm > 9.0 {
@@ -172,8 +176,14 @@ impl Place {
         }
         // Dry summers and mild winters, near the sea only.
         let mild = cold > 5.0 && temp > 14.0 && lat > 24.0;
-        if coastal > 0.42 && mild && summer < 0.52 * winter && !desert && wet < 1.3 {
-            return MEDITERRANEAN;
+        if mild && summer < 0.52 * winter && !desert {
+            // Low scrub on stony ground, towards the desert and the inland.
+            if coastal > 0.42 && wet < 0.34 || coastal > 0.27 && coastal <= 0.42 && wet < 0.45 {
+                return DRY_SCRUB;
+            }
+            if coastal > 0.42 && wet < 1.3 {
+                return MEDITERRANEAN;
+            }
         }
         if desert {
             return if temp > 17.0 { HOT_DESERT } else { COLD_DESERT };
@@ -338,6 +348,21 @@ mod tests {
             .biome(),
             SWAMP
         );
+        let mist = Place {
+            shore: true,
+            z: 3.0,
+            rain: [0.5; 2],
+            ..hot
+        };
+        assert_eq!(mist.biome(), SEMI_DESERT);
+        assert_eq!(
+            Place {
+                river: 30.0,
+                ..mist
+            }
+            .biome(),
+            MANGROVE
+        );
         let coast = Place {
             temp: 17.0,
             lat: 36.0,
@@ -346,6 +371,11 @@ mod tests {
             ..PLAIN
         };
         assert_eq!(coast.biome(), MEDITERRANEAN);
+        let drier = Place {
+            rain: [0.1, 0.62],
+            ..coast
+        };
+        assert_eq!(drier.biome(), DRY_SCRUB);
         let inland = Place {
             maritime: 0.1,
             temp: 19.0,
