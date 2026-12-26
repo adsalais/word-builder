@@ -28,21 +28,6 @@ pub struct Routes {
     pub next: Vec<usize>,
 }
 
-/// A height that can be sorted. Heights are never NaN.
-#[derive(PartialEq)]
-struct Height(f64);
-impl Eq for Height {}
-impl PartialOrd for Height {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-impl Ord for Height {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.0.total_cmp(&other.0)
-    }
-}
-
 impl Routes {
     /// Fill every hollow up to its outlet, from the edge of the grid inwards.
     pub fn new(grid: &Grid, z: &[f64]) -> Self {
@@ -51,24 +36,43 @@ impl Routes {
         let mut seen = vec![false; n];
         let mut next = vec![usize::MAX; n];
         let mut fill = vec![0.0; n];
-        let mut order = Vec::with_capacity(n);
-        let mut heap = BinaryHeap::with_capacity(n / 4);
-        for c in 0..n {
-            if grid.is_edge(c / grid.cols, c % grid.cols) {
-                assert!(z[c] <= 0.0, "the edge of the map must be sea");
-                seen[c] = true;
-                heap.push(Reverse((Height(0.0), c)));
-            }
+        // The sea first, in any order. The land around it starts the climb.
+        let mut shore = Vec::new();
+        let mut sea: Vec<usize> = (0..n)
+            .filter(|&c| grid.is_edge(c / grid.cols, c % grid.cols))
+            .collect();
+        for &c in &sea {
+            assert!(z[c] <= 0.0, "the edge of the map must be sea");
+            seen[c] = true;
         }
-        while let Some(Reverse((Height(level), c))) = heap.pop() {
-            order.push(c);
+        while let Some(c) = sea.pop() {
             for step in steps {
                 let k = c.wrapping_add_signed(step);
                 if k < n && !seen[k] {
                     seen[k] = true;
+                    if z[k] <= 0.0 {
+                        sea.push(k)
+                    } else {
+                        shore.push(k)
+                    }
+                }
+            }
+        }
+        // Height, then cell, in one number. Bits of positive heights sort alike.
+        let key = |level: f64, c: usize| Reverse((level.to_bits() as u128) << 64 | c as u128);
+        let mut order = Vec::with_capacity(n);
+        let mut heap: BinaryHeap<_> = shore.iter().map(|&c| key(z[c], c)).collect();
+        shore.iter().for_each(|&c| fill[c] = z[c]);
+        while let Some(Reverse(first)) = heap.pop() {
+            let c = first as u64 as usize;
+            order.push(c);
+            for step in steps {
+                let k = c.wrapping_add_signed(step);
+                if !seen[k] {
+                    seen[k] = true;
                     next[k] = c;
-                    fill[k] = z[k].max(level);
-                    heap.push(Reverse((Height(fill[k]), k)));
+                    fill[k] = z[k].max(fill[c]);
+                    heap.push(key(fill[k], k));
                 }
             }
         }
@@ -90,7 +94,6 @@ impl Routes {
             }
             best.1
         });
-        order.retain(|&c| fill[c] != 0.0);
         order.reverse();
         let lake = each(n, |c| fill[c] != 0.0 && fill[c] > z[c]);
         Routes {

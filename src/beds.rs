@@ -1,7 +1,7 @@
 //! What settled on each cell, epoch after epoch, from the oldest bed to the
 //! youngest. Thicknesses in metres of solid rock.
 
-use crate::grid::{Grid, each, update};
+use crate::grid::{Grid, each};
 use crate::rock;
 use rayon::prelude::*;
 
@@ -76,13 +76,16 @@ impl Beds {
     /// Follow the ground as it rises by `dz`, `sheared` of it for good. Uniform
     /// uplift tilts nothing.
     pub fn tilt(&mut self, grid: &Grid, dz: &[f64], sheared: Option<&[f64]>) {
-        let slope = grid.gradient(dz);
-        let shear = sheared.map(|v| grid.gradient(v));
-        update(&mut self.tilt, |c, t| {
-            t[0] += slope[c].1;
-            t[1] += slope[c].0;
-            if let Some(shear) = &shear {
-                t[2] += shear[c].0.hypot(shear[c].1);
+        let rows = self.tilt.par_chunks_mut(grid.cols).enumerate();
+        rows.for_each(|(i, row)| {
+            for (j, t) in row.iter_mut().enumerate() {
+                let (north, east) = grid.slopes(dz, i, j);
+                t[0] += east;
+                t[1] += north;
+                if let Some(sheared) = sheared {
+                    let (north, east) = grid.slopes(sheared, i, j);
+                    t[2] += north.hypot(east);
+                }
             }
         });
     }

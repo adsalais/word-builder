@@ -4,7 +4,7 @@ use crate::beds::{self, Beds};
 use crate::coast::{Shelf, waves};
 use crate::continent::{Continent, MARGIN};
 use crate::crust::{self, Flexure, Folding};
-use crate::flood::{basins, ocean};
+use crate::flood::{basins, flooded};
 use crate::fourier::blur;
 use crate::grid::{Grid, add, each, update};
 use crate::ice::{Ice, WINDOW};
@@ -14,6 +14,7 @@ use crate::rock::{self, Column, Layers};
 use crate::slopes::{aquifer, capacity, gravity};
 use crate::volcano::{Eruption, run};
 use crate::zones;
+use rayon::prelude::*;
 
 /// Years in one epoch.
 pub const DT: f64 = 2000.0;
@@ -160,7 +161,7 @@ impl World {
             continent.mask[c] * ((root[c] + 120.0) / 1050.0).clamp(0.0, 1.0)
         });
         let normal: Vec<_> = continent.boundary.iter().map(|b| b.normal).collect();
-        let folding = Folding::new(&grid, &normal, &continent.rock, firm);
+        let folding = Folding::new(&grid, &normal, &continent.rock, &firm);
         let perm: Vec<f64> = grid
             .noise(seed, 140, 48000.0)
             .iter()
@@ -337,11 +338,14 @@ impl World {
 
     /// Move the sea between glaciations slowly, to hold the share of land.
     fn drift(&mut self) {
-        let cells = self.grid.core().count() as f64;
+        let z = each(self.z.len(), |c| self.z[c] - self.datum);
+        let reached = flooded(&self.grid, &z, -DRIFT, DRIFT);
+        let mut heights: Vec<f64> = self.grid.core().map(|c| reached[c]).collect();
+        heights.par_sort_unstable_by(f64::total_cmp);
+        let cells = heights.len() as f64;
         let error = |shift: f64| {
-            let z = each(self.z.len(), |c| self.z[c] - self.datum - shift);
-            let sea = ocean(&self.grid, &z);
-            self.grid.core().filter(|&c| !sea[c]).count() as f64 / cells - self.land
+            let sea = heights.partition_point(|&v| v <= shift);
+            (heights.len() - sea) as f64 / cells - self.land
         };
         // The share jumps when the sea breaches a low plain, so test connected
         // flooding. The error decreases with the shift. Keep the best trial.
@@ -369,11 +373,9 @@ impl World {
     /// Plates push the crust up and fold it, and it sinks under its load.
     fn rise(&mut self, phase: usize) {
         let mut dz = self.continent.forcing(&self.grid, phase);
-        let plastic = self.folding.plastic.clone();
-        let folded = self.folding.advance(&dz, &self.z);
+        let (folded, sheared) = self.folding.advance(&dz, &self.z);
         add(&mut self.folds, &folded);
         add(&mut dz, &folded);
-        let sheared = each(dz.len(), |c| self.folding.plastic[c] - plastic[c]);
         self.beds.tilt(&self.grid, &dz, Some(&sheared));
         add(&mut self.uplift, &dz);
         add(&mut self.z, &dz);

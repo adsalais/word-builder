@@ -2,46 +2,50 @@
 
 use crate::flood::{connected, spread};
 use crate::grid::{Grid, each, update};
+use rayon::prelude::*;
+use std::f64::consts::SQRT_2;
 
 /// Strength of the waves, 0 to 1: open water up the wind, in eight directions.
 pub fn waves(grid: &Grid, z: &[f64], sea: &[bool]) -> Vec<f64> {
     // The same prevailing winds as the rain, blowing east, north, west and south.
     const WINDS: [f64; 4] = [0.38, 0.155, 0.26, 0.205];
     let deep = each(z.len(), |c| (-z[c] / 25.0).clamp(0.0, 1.0).sqrt());
-    let mut energy = vec![0.0; z.len()];
-    for (turn, wind) in WINDS.iter().enumerate() {
-        let across = turn % 2 == 0;
-        let (lanes, steps) = if across {
+    let sweep = |turn: usize, diagonal: bool| {
+        let (lanes, steps) = if turn.is_multiple_of(2) {
             (grid.rows, grid.cols)
         } else {
             (grid.cols, grid.rows)
         };
-        for (diagonal, part) in [(false, 0.65), (true, 0.35)] {
-            let length = grid.h
-                * if diagonal {
-                    std::f64::consts::SQRT_2
+        let part = WINDS[turn] * if diagonal { 0.35 } else { 0.65 };
+        let length = grid.h * if diagonal { SQRT_2 } else { 1.0 };
+        let mut fetch = vec![0f64; lanes];
+        let mut energy = vec![0.0; z.len()];
+        for step in 0..steps {
+            if diagonal {
+                fetch.copy_within(..lanes - 1, 1);
+                fetch[0] = 0.0;
+            }
+            for (lane, fetch) in fetch.iter_mut().enumerate() {
+                let c = grid.turned(turn, lane, step);
+                if *fetch > 0.0 {
+                    energy[c] = part * (-*fetch / 42000.0).exp_m1();
+                }
+                *fetch = if sea[c] {
+                    *fetch + length * deep[c]
                 } else {
-                    1.0
+                    0.0
                 };
-            let mut fetch = vec![0f64; lanes];
-            for step in 0..steps {
-                if diagonal {
-                    fetch.copy_within(..lanes - 1, 1);
-                    fetch[0] = 0.0;
-                }
-                for (lane, fetch) in fetch.iter_mut().enumerate() {
-                    let c = grid.turned(turn, lane, step);
-                    energy[c] -= wind * part * (-*fetch / 42000.0).exp_m1();
-                    *fetch = if sea[c] {
-                        *fetch + length * deep[c]
-                    } else {
-                        0.0
-                    };
-                }
             }
         }
-    }
-    energy.iter().map(|v| v.clamp(0.0, 1.0)).collect()
+        energy
+    };
+    let winds: Vec<Vec<f64>> = (0..8)
+        .into_par_iter()
+        .map(|k| sweep(k / 2, k % 2 == 1))
+        .collect();
+    each(z.len(), |c| {
+        winds.iter().fold(0.0, |v, w| v - w[c]).clamp(0.0, 1.0)
+    })
 }
 
 /// What the sea does with the sediment of one epoch.
@@ -94,25 +98,39 @@ impl Shelf<'_> {
         let mut settled = vec![0.0; n];
         let wander = grid.detail().pow(2);
         let steps = 5 * wander + 1;
+        // Part of the load that each step leaves behind.
+        let trap = each(n, |c| {
+            (0.22 + 0.43 * (-depth[c] / 20.0).exp()) * (1.0 - 0.65 * self.waves[c]) / wander as f64
+        });
+        let mut leaving = vec![0.0; n];
+        // Most of the map is too far from any sediment. Less than a millimetre
+        // stays in suspension, and leaves with what is lost.
+        let spans = grid.spans(|c| load[c] > 1e-3, steps);
         for step in 0..steps {
             let last = step == steps - 1;
-            let amount = each(n, |c| {
-                let trap = (0.22 + 0.43 * (-depth[c] / 20.0).exp()) * (1.0 - 0.65 * self.waves[c])
-                    / wander as f64;
-                (room[c] - settled[c]).min(load[c] * if last { 1.0 } else { trap })
-            });
-            crate::grid::add(&mut settled, &amount);
-            update(&mut load, |c, v| *v -= amount[c]);
-            if !last {
-                let moved = grid.around(&each(n, |c| {
-                    if total[c] > 0.0 {
-                        load[c] / total[c]
+            let rows = settled
+                .par_chunks_mut(grid.cols)
+                .zip(load.par_chunks_mut(grid.cols))
+                .zip(leaving.par_chunks_mut(grid.cols))
+                .zip(&spans);
+            rows.for_each(|(((settled, load), leaving), spans)| {
+                for c in spans.iter().cloned().flatten() {
+                    let j = c % grid.cols;
+                    let part = if last { 1.0 } else { trap[c] };
+                    let amount = (room[c] - settled[j]).min(load[j] * part);
+                    settled[j] += amount;
+                    load[j] -= amount;
+                    leaving[j] = if total[c] > 0.0 {
+                        load[j] / total[c]
                     } else {
                         0.0
-                    }
-                }));
-                update(&mut load, |c, v| {
-                    *v = weight[c] * moved[c] + if total[c] > 0.0 { 0.0 } else { *v };
+                    };
+                }
+            });
+            if !last {
+                grid.along(&spans, &mut load, |c, v| {
+                    let kept = if total[c] > 0.0 { 0.0 } else { *v };
+                    *v = weight[c] * grid.ring(&leaving, c) + kept;
                 });
             }
         }

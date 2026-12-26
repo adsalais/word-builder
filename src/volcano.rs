@@ -25,12 +25,15 @@ impl Eruption {
         let epoch = self.epoch as f64;
         let mut target = 0.0;
         let mut raw = Vec::new();
-        for c in 0..grid.cells() {
-            let (x, y) = grid.place(c);
-            let (dx, dy) = (x - self.at[0], y - self.at[1]);
-            if dx.abs() >= 50000.0 || dy.abs() >= 50000.0 {
-                continue;
-            }
+        let near = |n: usize, at: f64, place: &dyn Fn(usize) -> f64| -> Vec<(usize, f64)> {
+            let all = (0..n).map(|k| (k, place(k) - at));
+            all.filter(|(_, d)| d.abs() < 50000.0).collect()
+        };
+        let across = near(grid.cols, self.at[0], &|j| grid.x(j));
+        let up = near(grid.rows, self.at[1], &|i| grid.y(i));
+        let cells = up.iter().flat_map(|a| across.iter().map(move |b| (a, b)));
+        for (&(i, dy), &(j, dx)) in cells {
+            let c = i * grid.cols + j;
             let u = (dx * angle.cos() + dy * angle.sin()) / length;
             let v = (dy * angle.cos() - dx * angle.sin()) / width;
             let round = v.atan2(u);

@@ -87,12 +87,13 @@ impl Fourier {
     }
 
     pub fn apply(&self, z: &[f64], filter: &[f64]) -> Vec<f64> {
-        let mut spectrum = self.forward(z);
-        spectrum
-            .par_iter_mut()
-            .zip(filter)
-            .for_each(|(v, f)| *v *= f);
-        self.inverse(spectrum)
+        self.shaped(&self.forward(z), filter)
+    }
+
+    /// The field of a spectrum once filtered.
+    pub fn shaped(&self, spectrum: &Spectrum, filter: &[f64]) -> Vec<f64> {
+        let pairs = spectrum.par_iter().zip(filter).with_min_len(4096);
+        self.inverse(pairs.map(|(v, f)| v * f).collect())
     }
 }
 

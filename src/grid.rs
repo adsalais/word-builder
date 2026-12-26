@@ -2,6 +2,8 @@
 
 use crate::noise::Noise;
 use rayon::prelude::*;
+use std::f64::consts::SQRT_2;
+use std::ops::Range;
 
 /// Cells kept around the map, always sea, cut from what is saved.
 pub const PAD: usize = 32;
@@ -194,23 +196,22 @@ impl Grid {
 
     /// Sum over the eight neighbours, nothing beyond the edge.
     pub fn around(&self, v: &[f64]) -> Vec<f64> {
-        self.each(|i, j| {
-            AROUND
-                .iter()
-                .filter_map(|&side| self.near(i, j, side))
-                .map(|k| v[k])
-                .sum()
-        })
+        each(self.cells(), |c| self.ring(v, c))
     }
 
-    /// What each cell receives, when `sent(a, b, k)` goes from `a` to its
+    /// Sum of `v` over the neighbours of one cell.
+    pub fn ring(&self, v: &[f64], c: usize) -> f64 {
+        let n = self.cols;
+        if self.is_edge(c / n, c % n) {
+            return self.sides(c).map(|(_, k)| v[k]).sum();
+        }
+        let (s, h, n) = (&v[c - n - 1..][..3], &v[c - 1..][..3], &v[c + n - 1..][..3]);
+        s[0] + s[1] + s[2] + h[0] + h[2] + n[0] + n[1] + n[2]
+    }
+
+    /// What one cell receives, when `sent(a, b, k)` goes from `a` to its
     /// neighbour `b` at `AROUND[k]`. Computed where it arrives: storing every
     /// flow costs more than working it out twice.
-    pub fn received(&self, sent: impl Fn(usize, usize, usize) -> f64 + Sync) -> Vec<f64> {
-        self.each(|i, j| self.arrives(i * self.cols + j, &sent))
-    }
-
-    /// What one cell receives, as in `received`.
     pub fn arrives(&self, c: usize, sent: impl Fn(usize, usize, usize) -> f64) -> f64 {
         // The neighbour sees this cell on its opposite side.
         self.sides(c).map(|(k, n)| sent(n, c, 7 - k)).sum()
@@ -233,27 +234,78 @@ impl Grid {
             .collect()
     }
 
+    /// Runs of cells along each row that hold every cell where something is, and
+    /// `more` cells around them.
+    pub fn spans(&self, is: impl Fn(usize) -> bool + Sync, more: usize) -> Vec<Vec<Range<usize>>> {
+        let n = self.cols;
+        // Short gaps are not worth a new run.
+        let join = |runs: &mut Vec<Range<usize>>, next: Range<usize>| match runs.last_mut() {
+            Some(last) if next.start <= last.end + 8 => last.end = last.end.max(next.end),
+            _ => runs.push(next),
+        };
+        let own = |i: usize| {
+            let mut runs = Vec::new();
+            for j in (0..n).filter(|j| is(i * n + j)) {
+                join(&mut runs, j.saturating_sub(more)..(j + more + 1).min(n));
+            }
+            runs
+        };
+        let own: Vec<_> = (0..self.rows).into_par_iter().map(own).collect();
+        let near = |i: usize| {
+            let rows = &own[i.saturating_sub(more)..(i + more + 1).min(self.rows)];
+            let mut all: Vec<_> = rows.iter().flatten().cloned().collect();
+            all.sort_unstable_by_key(|r| r.start);
+            let mut runs = Vec::new();
+            all.into_iter().for_each(|r| join(&mut runs, r));
+            runs.iter()
+                .map(|r| i * n + r.start..i * n + r.end)
+                .collect()
+        };
+        (0..self.rows).into_par_iter().map(near).collect()
+    }
+
+    /// Change the values inside `spans`, knowing their index.
+    pub fn along<T: Send>(
+        &self,
+        spans: &[Vec<Range<usize>>],
+        v: &mut [T],
+        f: impl Fn(usize, &mut T) + Sync,
+    ) {
+        let rows = v.par_chunks_mut(self.cols).zip(spans).enumerate();
+        rows.for_each(|(i, (row, spans))| {
+            let first = i * self.cols;
+            for span in spans {
+                let part = &mut row[span.start - first..span.end - first];
+                for (c, v) in span.clone().zip(part) {
+                    f(c, v);
+                }
+            }
+        });
+    }
+
     /// Distance to the neighbour `AROUND[k]`.
     pub fn reach(&self, k: usize) -> f64 {
-        self.h * (AROUND[k].0 as f64).hypot(AROUND[k].1 as f64)
+        let (y, x) = AROUND[k];
+        let diagonal = y != 0 && x != 0;
+        self.h * if diagonal { SQRT_2 } else { 1.0 }
     }
 
     /// Slopes to the north and to the east.
     pub fn gradient(&self, z: &[f64]) -> Vec<(f64, f64)> {
-        let slope = |low: usize, high: usize, cells: f64| (z[high] - z[low]) / (cells * self.h);
-        self.each(|i, j| {
-            let c = i * self.cols + j;
-            let (south, north) = (i.saturating_sub(1), (i + 1).min(self.rows - 1));
-            let (west, east) = (j.saturating_sub(1), (j + 1).min(self.cols - 1));
-            (
-                slope(
-                    south * self.cols + j,
-                    north * self.cols + j,
-                    (north - south) as f64,
-                ),
-                slope(c - j + west, c - j + east, (east - west) as f64),
-            )
-        })
+        self.each(|i, j| self.slopes(z, i, j))
+    }
+
+    /// Slopes of one cell, as in `gradient`.
+    pub fn slopes(&self, z: &[f64], i: usize, j: usize) -> (f64, f64) {
+        let slope =
+            |low: usize, high: usize, cells: usize| (z[high] - z[low]) / (cells as f64 * self.h);
+        let c = i * self.cols + j;
+        let (south, north) = (i.saturating_sub(1), (i + 1).min(self.rows - 1));
+        let (west, east) = (j.saturating_sub(1), (j + 1).min(self.cols - 1));
+        (
+            slope(south * self.cols + j, north * self.cols + j, north - south),
+            slope(c - j + west, c - j + east, east - west),
+        )
     }
 }
 

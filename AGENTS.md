@@ -31,8 +31,9 @@ started at once filled it, and the system killed the session.
 - Measured for one Python world: 1.6 GB to create at 4 km, 1.3 GB and 8.5
   minutes for a whole run at 2 km. Measure a finer grid alone
   (`/usr/bin/time -v`) before relying on it.
-- Whole runs in Rust: 1.9 GB and 95 seconds at 1 km, 0.6 GB and 25 seconds at
-  2 km.
+- Whole runs in Rust: 1.9 GB and 55 seconds at 1 km, 0.6 GB and 18 seconds at
+  2 km. Memory traffic is the limit, not arithmetic: 4 threads are as fast as
+  16. Fewer passes over the grid help more than faster formulas.
 - Try an idea on the coarsest grid that shows it (`--cells 128` or `256`).
 
 ## Building a world
