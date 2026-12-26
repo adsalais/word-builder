@@ -104,6 +104,9 @@ impl Atlas {
         for season in &mut waters.climate.rain {
             crate::grid::add(season, &air.rain);
         }
+        let patch = g.noise(world.seed, 154, 55000.0);
+        let fresh = shores::outlets(g, &waters.z, &waters.flow, &world.lat);
+        shores::mist(&mut waters.climate.rain, &maritime, &fresh, &patch, &ground);
         let flow = &waters.flow;
         let routes = &flow.routes;
         let stored = &waters.stored;

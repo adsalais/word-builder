@@ -92,6 +92,50 @@ pub fn maritime(grid: &Grid, z: &[f64], sea: &[bool], lat: &[f64]) -> Vec<f64> {
     each(z.len(), |c| (-far[c] as f64).exp())
 }
 
+/// How much the rivers that reach the sea freshen the coast: 1 at a mouth, falling
+/// to 0 along the shore and inland, further from a large river.
+pub fn outlets(grid: &Grid, z: &[f64], flow: &Flow, lat: &[f64]) -> Vec<f64> {
+    /// Least river that counts, in m3/s.
+    const LEAST: f64 = 2.0;
+    let sea = &flow.routes.sea;
+    let strength = |c: usize| flow.q[c] / YEAR;
+    let mouths: Vec<usize> = (0..z.len())
+        .filter(|&c| !sea[c] && strength(c) > LEAST && flow.next(c).is_some_and(|k| sea[k]))
+        .collect();
+    let mut from = vec![0; z.len()];
+    for (k, &c) in mouths.iter().enumerate() {
+        from[c] = k as u32 + 1;
+    }
+    let reach = |k: u32| 1000.0 * (6.0 + 2.5 * strength(mouths[k as usize - 1]).sqrt()).min(40.0);
+    let far = drift(grid, z, lat, sea, &mut from, reach, 5.0);
+    each(z.len(), |c| (-far[c] as f64).exp())
+}
+
+/// Mist from the sea and water from the rivers feed a thin strip of the desert
+/// coasts, just enough for a few bushes. `fresh` comes from `outlets`: far from
+/// any river, the desert reaches the sea. `patch` is a noise that frays the strip.
+pub fn mist(
+    rain: &mut [Vec<f64>; 2],
+    maritime: &[f64],
+    fresh: &[f64],
+    patch: &[f64],
+    temp: &[f64],
+) {
+    /// Rain over evaporation that it brings the land to.
+    const DAMP: f64 = 0.33;
+    let [summer, winter] = rain;
+    for c in 0..temp.len() {
+        let near = maritime[c] - 1.09 + 0.4 * fresh[c] + 0.2 * patch[c];
+        let mist = (near / 0.1).clamp(0.0, 1.0);
+        let total = ((summer[c] + winter[c]) / 2.0).max(1e-3);
+        let lack = DAMP * zones::evaporation(total, temp[c]).0 / total - 1.0;
+        // The seasons keep their contrast.
+        let gain = 1.0 + mist * lack.max(0.0);
+        summer[c] *= gain;
+        winter[c] *= gain;
+    }
+}
+
 /// `temp` is the mean at the ground.
 pub fn air(grid: &Grid, z: &[f64], flow: &Flow, lat: &[f64], temp: &[f64]) -> Air {
     /// Part of what the air could drink that falls again on the shore of a
@@ -269,6 +313,27 @@ mod tests {
 
     fn flow(grid: &Grid, z: &[f64]) -> Flow {
         Flow::balanced(grid, z, &vec![0.3; z.len()], |_| 0.0)
+    }
+
+    #[test]
+    fn mist_only_feeds_the_dry_coast_near_a_river() {
+        let mut rain = [vec![0.1; 4], vec![0.3; 4]];
+        rain[0][3] = 2.0;
+        rain[1][3] = 2.0;
+        let before = rain.clone();
+        // A mouth, a coast without a river, the inland, and a wet mouth.
+        mist(
+            &mut rain,
+            &[1.0, 1.0, 0.3, 1.0],
+            &[1.0, 0.0, 1.0, 1.0],
+            &[0.0; 4],
+            &[25.0; 4],
+        );
+        assert!(rain[0][0] > 1.5 * before[0][0]);
+        assert!((rain[1][0] / rain[0][0] - 3.0).abs() < 1e-9);
+        for c in 1..4 {
+            assert_eq!((rain[0][c], rain[1][c]), (before[0][c], before[1][c]));
+        }
     }
 
     #[test]
