@@ -1,8 +1,11 @@
 //! Waves on the shore, and what settles in shallow water. Thicknesses in metres.
 
-use crate::flood::{connected, spread};
-use crate::grid::{Grid, each, update};
+use crate::flood::{basins, connected};
+use crate::grid::{AROUND, Grid, each, update};
+use crate::rivers::luck;
 use rayon::prelude::*;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::f64::consts::SQRT_2;
 
 /// Strength of the waves, 0 to 1: open water up the wind, in eight directions.
@@ -58,6 +61,8 @@ pub struct Shelf<'a> {
     pub river: &'a [f64],
     pub worn: &'a [f64],
     pub waves: &'a [f64],
+    /// Height that new land reaches above the sea.
+    pub plain: &'a [f64],
     pub years: f64,
 }
 
@@ -65,7 +70,8 @@ impl Shelf<'_> {
     /// Settle sediment on `stock`. Returns what settled, and the volume lost to
     /// the deep sea.
     pub fn settle(&self, grid: &Grid, stock: &mut [f64]) -> (Vec<f64>, f64) {
-        const LIMIT: f64 = 12.0;
+        /// Most that settles in one go, in metres.
+        const LIMIT: f64 = 20.0;
         let n = stock.len();
         let sea = self.sea;
         let wet = each(n, |c| if sea[c] { 1.0 } else { 0.0 });
@@ -83,13 +89,16 @@ impl Shelf<'_> {
         });
         update(stock, |c, v| *v -= stirred[c]);
         let mut load = each(n, |c| self.river[c] + wet[c] * debris[c] + stirred[c]);
+        let brought: f64 = load.iter().sum();
+        let delta = self.deltas(grid, stock, &mut load);
+        crate::grid::add(stock, &delta);
         // Shallow water that must stay open fills only up to a submerged ceiling.
         let room = grid.each(|i, j| {
             let c = i * grid.cols + j;
             if !sea[c] || grid.is_edge(i, j) {
                 return 0.0;
             }
-            let ceiling = if self.open[c] { -0.30 } else { 0.65 };
+            let ceiling = if self.open[c] { -0.30 } else { self.plain[c] };
             (ceiling - self.rock[c] - stock[c]).clamp(0.0, LIMIT)
         });
         // Sediment spreads towards shallow water.
@@ -134,33 +143,114 @@ impl Shelf<'_> {
                 });
             }
         }
-        self.reopen(grid, stock, &mut settled, &mut load);
+        update(stock, |c, v| *v -= delta[c]);
+        crate::grid::add(&mut settled, &delta);
+        self.reopen(grid, stock, &mut settled);
         crate::grid::add(stock, &settled);
-        (settled, load.iter().sum())
+        let lost = brought - settled.iter().sum::<f64>();
+        (settled, lost)
     }
 
-    /// A new bar must not cut water off from the ocean. Take back the bars that
-    /// would.
-    fn reopen(&self, grid: &Grid, stock: &[f64], settled: &mut [f64], load: &mut [f64]) {
+    /// Rivers fill the sea from their mouth outwards, and gain land. Takes what
+    /// they lay down from `load`.
+    fn deltas(&self, grid: &Grid, stock: &[f64], load: &mut [f64]) -> Vec<f64> {
+        /// Least load of a river that builds land, in m over 1 km2.
+        const LEAST: f64 = 60.0;
+        /// Deepest water that it fills, and farthest from the mouth, in metres.
+        const DEEP: f64 = 90.0;
+        const FAR: f64 = 70000.0;
+        let cell = grid.h * grid.h / 1e6;
+        let mut out = vec![0.0; stock.len()];
+        let mut mouths: Vec<usize> = (0..stock.len())
+            .filter(|&c| self.sea[c] && self.river[c] * cell > LEAST)
+            .collect();
+        mouths.sort_by(|&a, &b| self.river[b].total_cmp(&self.river[a]).then(a.cmp(&b)));
+        let mut seen = vec![usize::MAX; stock.len()];
+        for (number, &mouth) in mouths.iter().enumerate() {
+            // Waves carry away what an open coast receives.
+            let share = 0.7 * (1.0 - 0.6 * self.waves[mouth]);
+            let mut left = share * self.river[mouth];
+            load[mouth] -= left;
+            let mut near = BinaryHeap::from([Reverse((0u64, mouth))]);
+            while let Some(Reverse((far, c))) = near.pop() {
+                if seen[c] == number || left <= 0.0 {
+                    continue;
+                }
+                seen[c] = number;
+                let room = (self.plain[c] - self.rock[c] - stock[c] - out[c]).max(0.0);
+                let laid = room.min(left);
+                out[c] += laid;
+                left -= laid;
+                for side in AROUND {
+                    let Some(k) = grid.near(c / grid.cols, c % grid.cols, side) else {
+                        continue;
+                    };
+                    let depth = -self.rock[k] - stock[k];
+                    let ocean = self.open[k] && self.river[k] == 0.0;
+                    let (i, j) = (k / grid.cols, k % grid.cols);
+                    if !self.sea[k] || ocean || depth > DEEP || grid.is_edge(i, j) {
+                        continue;
+                    }
+                    // Arms of the river push out here and there.
+                    let step = grid.h * (side.0 as f64).hypot(side.1 as f64);
+                    let step = step * (0.4 + 1.6 * luck(c, k)) * (1.0 + depth.max(0.0) / 40.0);
+                    let far = far + step as u64;
+                    if seen[k] != number && far < FAR as u64 {
+                        near.push(Reverse((far, k)));
+                    }
+                }
+            }
+            load[mouth] += left;
+        }
+        out
+    }
+
+    /// New land may close a lagoon, but not a bay. Those get a channel back to
+    /// the ocean, by the shortest way.
+    fn reopen(&self, grid: &Grid, stock: &[f64], settled: &mut [f64]) {
+        /// Largest lagoon, in m2.
+        const LAGOON: f64 = 150e6;
         let n = stock.len();
         let bar = each(n, |c| {
             self.sea[c] && self.rock[c] + stock[c] + settled[c] > 0.0
         });
         let wet = each(n, |c| self.sea[c] && !bar[c]);
         let joined = connected(grid, &wet);
-        let cut = each(n, |c| if wet[c] && !joined[c] { 1.0 } else { 0.0 });
-        let beside = grid.around(&cut);
-        let seeds: Vec<usize> = (0..n).filter(|&c| bar[c] && beside[c] > 0.0).collect();
-        if seeds.is_empty() {
+        let cut = each(n, |c| wet[c] && !joined[c]);
+        let mut bays = basins(grid, &cut);
+        bays.retain(|b| b.len() as f64 * grid.h * grid.h > LAGOON);
+        if bays.is_empty() {
             return;
         }
-        for (c, _) in spread(grid, &bar, &[seeds])
-            .iter()
-            .enumerate()
-            .filter(|(_, k)| **k > 0)
-        {
-            load[c] += settled[c];
-            settled[c] = 0.0;
+        // Ways from the ocean over the new land.
+        const NONE: usize = usize::MAX;
+        let mut from = vec![NONE; n];
+        let mut rank = vec![NONE; n];
+        let mut queue: Vec<usize> = (0..n).filter(|&c| joined[c]).collect();
+        queue.iter().for_each(|&c| from[c] = c);
+        let mut next = 0;
+        while next < queue.len() {
+            let c = queue[next];
+            rank[c] = next;
+            next += 1;
+            for side in AROUND {
+                if let Some(k) = grid.near(c / grid.cols, c % grid.cols, side)
+                    && self.sea[k]
+                    && from[k] == NONE
+                {
+                    from[k] = c;
+                    queue.push(k);
+                }
+            }
+        }
+        for bay in bays {
+            let mut c = *bay.iter().min_by_key(|&&c| rank[c]).unwrap();
+            while from[c] != NONE && from[c] != c {
+                if bar[c] {
+                    settled[c] = 0.0;
+                }
+                c = from[c];
+            }
         }
     }
 }
@@ -197,11 +287,64 @@ mod tests {
             river: &river,
             worn: &zero,
             waves: &waves,
+            plain: &vec![0.8; rock.len()],
             years: 2000.0,
         };
         let mut stock = zero.clone();
         let (settled, lost) = shelf.settle(&grid, &mut stock);
         assert!(settled[15 * 40 + 30] > 1.0);
         assert!((settled.iter().sum::<f64>() + lost - 60.0).abs() < 1e-9);
+
+        // A big river gains land from the sea, around its mouth.
+        let big: Vec<f64> = river.iter().map(|v| v * 50.0).collect();
+        let shelf = Shelf {
+            river: &big,
+            ..shelf
+        };
+        let mut stock = zero.clone();
+        let (settled, lost) = shelf.settle(&grid, &mut stock);
+        let land = |i: usize, j: usize| rock[i * 40 + j] + stock[i * 40 + j] > 0.0;
+        let gained = |i: usize| (0..=30).filter(|&j| land(i, j)).count();
+        assert!((13..18).map(gained).sum::<usize>() > 15 && gained(2) == 0);
+        assert!((settled.iter().sum::<f64>() + lost - 3000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn new_land_closes_lagoons_but_not_bays() {
+        let grid = Grid {
+            rows: 40,
+            cols: 60,
+            h: 1000.0,
+            pad: 0,
+        };
+        // Land with a bay and a cove, both filled across their mouth.
+        let rock = grid.each(|i, j| {
+            let water = j > 40 || (5..25).contains(&i) && j > 15 || (30..33).contains(&i) && j > 30;
+            if water || grid.is_edge(i, j) {
+                -5.0
+            } else {
+                9.0
+            }
+        });
+        let sea: Vec<bool> = rock.iter().map(|&v| v < 0.0).collect();
+        let zero = vec![0.0; rock.len()];
+        let shelf = Shelf {
+            rock: &rock,
+            sea: &sea,
+            open: &vec![false; rock.len()],
+            river: &zero,
+            worn: &zero,
+            waves: &zero,
+            plain: &vec![0.8; rock.len()],
+            years: 2000.0,
+        };
+        let mut settled = grid.each(|_, j| if (36..40).contains(&j) { 5.8 } else { 0.0 });
+        let laid = settled.iter().sum::<f64>();
+        shelf.reopen(&grid, &zero, &mut settled);
+        let wet = each(rock.len(), |c| rock[c] + settled[c] < 0.0);
+        let joined = connected(&grid, &wet);
+        assert!(joined[15 * 60 + 20] && !joined[31 * 60 + 33]);
+        // The channel is narrow: most of the new land stays.
+        assert!(settled.iter().sum::<f64>() > 0.9 * laid);
     }
 }

@@ -32,6 +32,14 @@ impl Ground {
     }
 }
 
+/// What the size of the cells changes on a slope.
+pub struct Slopes {
+    /// Steepness of the slopes that hold. Wide cells even out rock faces.
+    pub steep: f64,
+    /// Creep of the soil.
+    pub creep: f64,
+}
+
 /// Move rubble and soil down to stable slopes. `wet` is how soaked the ground is.
 pub fn gravity(
     grid: &Grid,
@@ -40,6 +48,7 @@ pub fn gravity(
     rock: &[f64],
     wet: &[f64],
     level: f64,
+    slopes: &Slopes,
 ) -> Moved {
     let zero = || vec![0.0; z.len()];
     let mut moved = Moved {
@@ -48,7 +57,6 @@ pub fn gravity(
         creep: zero(),
         received: zero(),
     };
-    let wander = grid.detail().pow(2) as f64;
     let n = grid.cols;
     let (mut lower, mut thinner) = (zero(), zero());
     for _ in 0..3 {
@@ -59,9 +67,10 @@ pub fn gravity(
             }
             Ground {
                 // Thresholds at the scale of the grid, not angles of rock faces.
-                failure: (0.43 - 0.14 * (rock[c] - 1.0) - 0.10 * wet[c]).clamp(0.21, 0.56),
-                friction: (0.33 - 0.21 * wet[c]).clamp(0.12, 0.33),
-                creep: (0.006 + 0.012 * wet[c]) * wander,
+                failure: slopes.steep
+                    * (0.43 - 0.14 * (rock[c] - 1.0) - 0.10 * wet[c]).clamp(0.21, 0.56),
+                friction: slopes.steep * (0.33 - 0.21 * wet[c]).clamp(0.12, 0.33),
+                creep: (0.006 + 0.012 * wet[c]) * slopes.creep,
                 // Each of eight faces can spend at most one eighth of each budget.
                 bare: (-soil[c] / 8.0).exp() / 8.0,
                 soil: soil[c] / 8.0,
@@ -231,7 +240,19 @@ mod tests {
         let mut z = grid.each(|_, j| if j < 10 { 400.0 } else { 10.0 });
         let mut stock = vec![1.0; 400];
         let before: f64 = z.iter().sum();
-        let moved = gravity(&grid, &mut z, &mut stock, &[1.0; 400], &[0.5; 400], 0.0);
+        let slopes = Slopes {
+            steep: 1.0,
+            creep: 1.0,
+        };
+        let moved = gravity(
+            &grid,
+            &mut z,
+            &mut stock,
+            &[1.0; 400],
+            &[0.5; 400],
+            0.0,
+            &slopes,
+        );
         assert!((z.iter().sum::<f64>() - before).abs() < 1e-6);
         let loose = 400.0 + moved.falls.iter().sum::<f64>();
         assert!((stock.iter().sum::<f64>() - loose).abs() < 1e-6);

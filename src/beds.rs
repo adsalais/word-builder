@@ -207,6 +207,11 @@ impl Beds {
         out
     }
 
+    /// Solid rock laid down on a cell since the start.
+    pub fn thickness(&self, c: usize) -> f64 {
+        self.cells[c].iter().map(|b| b.solid).sum()
+    }
+
     /// Volcanic rock on top of each cell, in quarter metres, negative over a hot
     /// spot.
     pub fn caps(&self) -> Vec<i16> {

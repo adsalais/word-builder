@@ -4,14 +4,16 @@ use crate::beds::Export;
 use crate::biomes::{Place, oases, shore};
 use crate::flood::basins;
 use crate::grid::{Grid, each};
-use crate::rivers::section;
+use crate::relief::Relief;
+use crate::rivers::{Routes, section};
 use crate::rock;
 use crate::slopes::capacity;
 use crate::world::{DT, World, YEAR};
 use crate::zones;
+use rayon::prelude::*;
 use std::io::{self, Write};
 use std::path::Path;
-use zip::{ZipWriter, write::SimpleFileOptions};
+use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 /// Depth from which standing water counts as a lake.
 const POOL: f64 = 1.5;
@@ -86,15 +88,14 @@ impl Atlas {
         let flow = &waters.flow;
         let routes = &flow.routes;
         let stored = &waters.stored;
-        let z = each(n, |c| world.z[c] - world.level);
-        let next = each(n, |c| if routes.sea[c] { c } else { flow.split[c].main });
+        let z = waters.z.clone();
+        let sediment = each(n, |c| world.stock[c] + waters.silt[c]);
+        let hollow = Routes::new(g, &z).lake;
+        let next = each(n, |c| flow.next(c).unwrap_or(c));
         let pool = each(n, |c| routes.lake[c] && stored[c] > POOL);
-        // A full lake can be too shallow to draw near its inlets and outlet. Carry
-        // the river across it at the common water level.
-        let river = each(n, |c| {
-            let brim = routes.lake[c] && !pool[c] && stored[c] >= routes.depth[c] - 1e-6;
-            (routes.dry(c) || brim) && flow.q[c] > YEAR
-        });
+        // A lake can be too shallow to draw near its inlets and outlet. The river
+        // crosses it there.
+        let river = each(n, |c| !routes.sea[c] && !pool[c] && flow.q[c] > YEAR);
         let bed = each(n, |c| {
             if !river[c] {
                 return (0.0, 0.0);
@@ -104,9 +105,9 @@ impl Atlas {
         });
         // Hollows whose lake evaporates. Desert rivers may end there. Salt gathers
         // on the bottom only, not on the flanks.
-        let dry_bed = each(n, |c| routes.lake[c] && !pool[c]);
+        let dry_bed = each(n, |c| hollow[c] && !pool[c]);
         let mut salt = vec![false; n];
-        for hollow in basins(g, &routes.lake) {
+        for hollow in basins(g, &hollow) {
             let low = hollow.iter().map(|&c| z[c]).fold(f64::INFINITY, f64::min);
             let high = hollow
                 .iter()
@@ -158,11 +159,11 @@ impl Atlas {
             .biome()
         });
         let cover = each(n, |c| {
-            if world.stock[c] < 0.05 {
+            if sediment[c] < 0.05 {
                 return world.rock[c];
             }
             let (all, local) = (world.deposits[c], world.local_debris[c]);
-            if routes.lake[c] || routes.sea[c] {
+            if hollow[c] || routes.sea[c] {
                 rock::CLAY
             } else if river[c] {
                 rock::ALLUVIUM
@@ -228,7 +229,7 @@ impl Atlas {
             ("aquifer", &world.ground),
             ("baseflow", &world.springs),
             ("exposure", &world.waves),
-            ("sediment", &world.stock),
+            ("sediment", &sediment),
             ("lava", &world.lava),
             ("ice", &world.ice.depth),
             ("ice_peak", &world.ice.peak),
@@ -311,6 +312,41 @@ impl Atlas {
         }
     }
 
+    /// Add the fine relief, without its padding.
+    pub fn refine(&mut self, relief: Relief) {
+        let g = relief.grid;
+        let shape = vec![g.rows - 2 * g.pad, g.cols - 2 * g.pad];
+        let mut put = |name, shape: &[usize], values| {
+            self.layers.push(Layer {
+                name,
+                shape: shape.to_vec(),
+                values,
+            })
+        };
+        // Steps of 1/64 m are finer than anyone sees, and pack twice as well.
+        let metres = |v: Vec<f64>| {
+            let v = g.core().map(|c| ((v[c] * 64.0).round() / 64.0) as f32);
+            Values::F32(v.collect())
+        };
+        put("fine_z", &shape, metres(relief.z));
+        put("fine_sediment", &shape, metres(relief.sediment));
+        put("fine_water", &shape, metres(relief.water));
+        // Trickles are left out. The rest keeps three digits.
+        let flow = g.core().map(|c| match relief.flow[c] {
+            v if v < 0.05 => 0.0,
+            v => {
+                let unit = 10f64.powi(v.log10().floor() as i32 - 2);
+                ((v / unit).round() * unit) as f32
+            }
+        });
+        put("fine_flow", &shape, Values::F32(flow.collect()));
+        let rock = g.core().map(|c| relief.rock[c]).collect();
+        put("fine_rock", &shape, Values::U8(rock));
+        let sea = g.core().map(|c| relief.sea[c]).collect();
+        put("fine_sea", &shape, Values::Bool(sea));
+        put("fine_spacing", &[], Values::I32(vec![g.h as i32]));
+    }
+
     /// Values of a layer that every atlas has.
     pub fn layer(&self, name: &str) -> &Values {
         &self
@@ -323,16 +359,26 @@ impl Atlas {
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let mut file = ZipWriter::new(io::BufWriter::new(std::fs::File::create(path)?));
-        let options = SimpleFileOptions::default().large_file(true);
-        for layer in &self.layers {
-            file.start_file(format!("{}.npy", layer.name), options)?;
-            layer.write(&mut file)?;
+        // Packing takes most of the time, so each layer is packed on its own.
+        let packed: Vec<io::Result<Vec<u8>>> = self.layers.par_iter().map(Layer::pack).collect();
+        for layer in packed {
+            let mut layer = ZipArchive::new(io::Cursor::new(layer?))?;
+            file.raw_copy_file(layer.by_index_raw(0)?)?;
         }
         file.finish()?.flush()
     }
 }
 
 impl Layer {
+    /// An archive with this layer alone.
+    fn pack(&self) -> io::Result<Vec<u8>> {
+        let mut file = ZipWriter::new(io::Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().large_file(true);
+        file.start_file(format!("{}.npy", self.name), options)?;
+        self.write(&mut file)?;
+        Ok(file.finish()?.into_inner())
+    }
+
     fn write(&self, out: &mut impl Write) -> io::Result<()> {
         fn bytes<const N: usize, T: Copy>(v: &[T], f: impl Fn(T) -> [u8; N]) -> Vec<u8> {
             v.iter().flat_map(|&v| f(v)).collect()

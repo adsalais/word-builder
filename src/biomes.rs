@@ -115,7 +115,9 @@ impl Place {
         if self.ice > 20.0 || warm < 0.0 || lat < 40.0 && temp < 0.5 {
             return ICE;
         }
-        if self.shore && z < 12.0 && cold > 17.0 && wet > 0.3 {
+        // The tide reaches far into the flat land of a delta.
+        let tidal = self.shore && z < 12.0 || self.slope < 0.002 && z < 5.0;
+        if tidal && cold > 17.0 && wet > 0.3 {
             return MANGROVE;
         }
         // A river from wetter mountains keeps a green strip through dry country.

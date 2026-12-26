@@ -2,6 +2,7 @@
 
 use world_builder::atlas::{Atlas, Values};
 use world_builder::biomes::BIOMES;
+use world_builder::relief::Relief;
 use world_builder::world::{Settings, World};
 
 fn grown(seed: u64, epochs: usize) -> Atlas {
@@ -68,4 +69,36 @@ fn a_finer_grid_shows_the_same_world() {
     for (a, b) in coarse.iter().zip(&fine) {
         assert!((b / a - 1.0).abs() < 0.1, "{coarse:?} {fine:?}");
     }
+}
+
+#[test]
+fn the_fine_relief_keeps_the_world_and_its_rivers() {
+    let mut world = World::new(&Settings {
+        spacing: 4000,
+        size: (512, 512),
+        ..Settings::new(42)
+    });
+    (0..12).for_each(|_| _ = world.step());
+    let relief = Relief::new(&world, 1000);
+    let above = |z: &[f64], level: f64| {
+        let land: Vec<f64> = z.iter().map(|v| v - level).filter(|v| *v > 0.0).collect();
+        (
+            land.len() as f64 / z.len() as f64,
+            land.iter().sum::<f64>() / land.len() as f64,
+        )
+    };
+    let (wide, fine) = (above(&world.z, world.level), above(&relief.z, 0.0));
+    assert!((fine.0 / wide.0 - 1.0).abs() < 0.03, "{wide:?} {fine:?}");
+    assert!((fine.1 / wide.1 - 1.0).abs() < 0.05, "{wide:?} {fine:?}");
+    let river = world.history.last().unwrap().river;
+    let flow = relief.flow.iter().copied().fold(0.0, f64::max);
+    assert!((flow / river - 1.0).abs() < 0.3, "{river} {flow}");
+    assert!(
+        relief
+            .water
+            .iter()
+            .chain(&relief.sediment)
+            .all(|v| *v >= 0.0)
+    );
+    assert_eq!(relief.z, Relief::new(&world, 1000).z);
 }
