@@ -34,9 +34,10 @@ pub const SALT_FLAT: u8 = 17;
 pub const FERTILE_VALLEY: u8 = 18;
 pub const SEA_ICE: u8 = 19;
 pub const SWAMP: u8 = 20;
+pub const GLACIER: u8 = 21;
 
 /// Append only. The index is stored in the atlas.
-pub const BIOMES: [Biome; 21] = [
+pub const BIOMES: [Biome; 22] = [
     biome("ocean", [19, 59, 86]),
     biome("lake", [59, 164, 203]),
     biome("ice", [238, 246, 250]),
@@ -52,12 +53,13 @@ pub const BIOMES: [Biome; 21] = [
     biome("tropical dry forest", [124, 158, 62]),
     biome("rainforest", [26, 104, 48]),
     biome("alpine", [142, 132, 128]),
-    biome("wetland", [86, 124, 104]),
+    biome("wetland", [98, 146, 150]),
     biome("mangrove", [40, 128, 104]),
     biome("salt flat", [240, 232, 220]),
-    biome("fertile valley", [96, 150, 60]),
+    biome("fertile valley", [112, 196, 72]),
     biome("sea ice", [206, 224, 234]),
-    biome("swamp", [58, 104, 82]),
+    biome("swamp", [112, 98, 62]),
+    biome("glacier", [176, 212, 232]),
 ];
 
 /// One cell as the plants see it.
@@ -69,6 +71,8 @@ pub struct Place {
     /// Within one cell of the sea.
     pub shore: bool,
     pub ice: f64,
+    /// Ice that flows down a valley.
+    pub glacier: bool,
     /// Annual mean at the ground.
     pub temp: f64,
     /// Summer and winter rain, as annual rates.
@@ -118,6 +122,9 @@ impl Place {
         }
         if self.lake {
             return LAKE;
+        }
+        if self.glacier {
+            return GLACIER;
         }
         if self.ice > 20.0 || warm < 0.0 || lat < 40.0 && temp < 0.5 {
             return ICE;
@@ -262,6 +269,7 @@ mod tests {
         lake: false,
         shore: false,
         ice: 0.0,
+        glacier: false,
         temp: 10.0,
         rain: [0.8, 0.8],
         lat: 48.0,

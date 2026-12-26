@@ -14,7 +14,7 @@ world-builder [options]
   --epochs N          steps of 2000 years (50)
   --fine M            side of a cell of the final relief in metres: 250, 500 or
                       1000, 0 for none (250)
-  --out FILE          atlas to write, with pictures beside it (world.npz)";
+  --out FILE          atlas to write, with a picture beside it (world.npz)";
 
 struct Args {
     settings: Settings,
@@ -75,13 +75,15 @@ fn main() {
     };
     let mut atlas = Atlas::new(&world);
     let picture = out.with_extension("png");
-    written(&picture, atlas.draw(&picture));
+
     if fine > 0 {
         let relief = Relief::new(&world, fine);
         drop(world);
-        let picture = out.with_extension("fine.png");
-        written(&picture, relief.draw(&picture));
-        atlas.refine(relief);
+        let biome = atlas.life.biomes(&relief);
+        written(&picture, relief.draw(&picture, &biome, &atlas.life.oases));
+        atlas.refine(relief, &biome);
+    } else {
+        written(&picture, atlas.draw(&picture));
     }
     written(&out, atlas.save(&out));
 }

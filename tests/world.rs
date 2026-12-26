@@ -1,9 +1,9 @@
 //! A whole small world, on the coarsest grid.
 
 use world_builder::atlas::{Atlas, Values};
-use world_builder::biomes::BIOMES;
+use world_builder::biomes::{BIOMES, OCEAN, SEA_ICE};
 use world_builder::relief::Relief;
-use world_builder::world::{Settings, World};
+use world_builder::world::{Settings, World, YEAR};
 
 fn grown(seed: u64, epochs: usize) -> Atlas {
     let mut world = World::new(&Settings {
@@ -80,17 +80,21 @@ fn the_fine_relief_keeps_the_world_and_its_rivers() {
     });
     (0..12).for_each(|_| _ = world.step());
     let relief = Relief::new(&world, 1000);
-    let above = |z: &[f64], level: f64| {
-        let land: Vec<f64> = z.iter().map(|v| v - level).filter(|v| *v > 0.0).collect();
+    let above = |z: &[f64]| {
+        let land: Vec<f64> = z.iter().copied().filter(|v| *v > 0.0).collect();
         (
             land.len() as f64 / z.len() as f64,
             land.iter().sum::<f64>() / land.len() as f64,
         )
     };
-    let (wide, fine) = (above(&world.z, world.level), above(&relief.z, 0.0));
+    // The sea has entered the fjords on both maps.
+    let waters = world.waters();
+    let (wide, fine) = (above(&waters.z), above(&relief.z));
     assert!((fine.0 / wide.0 - 1.0).abs() < 0.03, "{wide:?} {fine:?}");
     assert!((fine.1 / wide.1 - 1.0).abs() < 0.05, "{wide:?} {fine:?}");
-    let river = world.history.last().unwrap().river;
+    // A fjord can drown the trunk of a river, and part its branches.
+    let land = (0..waters.z.len()).filter(|&c| !waters.flow.routes.sea[c]);
+    let river = land.map(|c| waters.flow.q[c]).fold(0.0, f64::max) / YEAR;
     let flow = relief.flow.iter().copied().fold(0.0, f64::max);
     assert!((flow / river - 1.0).abs() < 0.3, "{river} {flow}");
     assert!(
@@ -100,5 +104,11 @@ fn the_fine_relief_keeps_the_world_and_its_rivers() {
             .chain(&relief.sediment)
             .all(|v| *v >= 0.0)
     );
+    let biome = Atlas::new(&world).life.biomes(&relief);
+    for (c, &kind) in biome.iter().enumerate() {
+        assert_eq!([OCEAN, SEA_ICE].contains(&kind), relief.sea[c]);
+    }
+    let kinds: std::collections::HashSet<u8> = biome.into_iter().collect();
+    assert!(kinds.len() > 5, "{kinds:?}");
     assert_eq!(relief.z, Relief::new(&world, 1000).z);
 }

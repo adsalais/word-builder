@@ -4,6 +4,7 @@ use crate::beds::{self, Beds};
 use crate::coast::{Shelf, waves};
 use crate::continent::{Continent, MARGIN};
 use crate::crust::{self, Flexure, Folding};
+use crate::fjords::{self, Fjords, Land, Piece};
 use crate::flood::{basins, flooded, ocean};
 use crate::fourier::blur;
 use crate::grid::{AROUND, Grid, add, each, update};
@@ -75,6 +76,7 @@ pub struct World {
     land: f64,
     continent: Continent,
     pub tables: Tables,
+    pub fjords: Fjords,
     pub(crate) layers: Layers,
     /// Ease of wearing and permeability before layers are known.
     pub(crate) background: Vec<(f64, f64)>,
@@ -138,6 +140,12 @@ pub struct Waters {
     /// end of a world.
     pub z: Vec<f64>,
     pub silt: Vec<f64>,
+    /// What old glaciers took from the ground, already in `z`, and where.
+    pub cut: Vec<f64>,
+    pub troughs: Vec<Piece>,
+    /// Glaciers in the valleys, and the depth of their ice.
+    pub glaciers: Vec<Piece>,
+    pub tongues: Vec<f64>,
 }
 
 impl World {
@@ -163,6 +171,7 @@ impl World {
         let lat = zones::latitude(seed, &grid);
         let mut continent = Continent::new(seed, &grid, land);
         let tables = Tables::new(seed, &grid, &mut continent, &lat);
+        let fjords = Fjords::new(seed, &grid, &continent, &lat);
         let z = continent.height.clone();
         // Thin oceanic crust moves as a whole, with little folding.
         let root = blur(&z, grid.cols, 30000.0 / grid.h);
@@ -230,6 +239,7 @@ impl World {
             history: Vec::new(),
             continent,
             tables,
+            fjords,
         };
         world.check();
         world.expose();
@@ -416,9 +426,9 @@ impl World {
     /// Plates push the crust up and fold it, and it sinks under its load.
     fn rise(&mut self, phase: usize) {
         let mut dz = self.continent.forcing(&self.grid, phase);
-        let swell = &self.tables.swell;
+        let (swell, highland) = (&self.tables.swell, &self.fjords.swell);
         update(&mut dz, |c, v| {
-            *v = *v * (1.0 - 0.8 * swell[c]) + RISE * swell[c]
+            *v = *v * (1.0 - 0.8 * swell[c]) + RISE * swell[c] + fjords::RISE * highland[c]
         });
         let (folded, sheared) = self.folding.advance(&dz, &self.z);
         add(&mut self.folds, &folded);
@@ -550,18 +560,24 @@ impl World {
         waters
     }
 
-    /// Four windows of 50 years stand for the ice of the whole epoch.
-    fn freeze(&mut self, z: &[f64], routes: &Routes, liquid: &mut [f64], kept: &mut [f64]) {
-        let n = z.len();
-        let dry = each(n, |c| routes.dry(c));
+    /// Temperature at sea level that decides how much ice melts.
+    fn summer(&self, z: &[f64]) -> Vec<f64> {
         // Warm summers melt more than the annual mean suggests, and the ice cap
         // makes its own cold.
-        let temp = each(n, |c| {
+        each(z.len(), |c| {
             let lat = self.lat[c];
             self.temp[c] + 0.45 * zones::swing(lat)
                 - zones::relief_cooling(z[c], lat)
                 - 14.0 * ((lat - zones::CAP) / 1.5).clamp(0.0, 1.0)
-        });
+        })
+    }
+
+    /// Four windows of 50 years stand for the ice of the whole epoch.
+    fn freeze(&mut self, z: &[f64], routes: &Routes, liquid: &mut [f64], kept: &mut [f64]) {
+        let n = z.len();
+        let dry = each(n, |c| routes.dry(c));
+        let temp = self.summer(z);
+
         let mut melt = vec![0.0; n];
         for _ in 0..4 {
             let z = self.above_sea();
@@ -635,19 +651,53 @@ impl World {
             recharge,
             z: Vec::new(),
             silt: Vec::new(),
+            cut: Vec::new(),
+            troughs: Vec::new(),
+            glaciers: Vec::new(),
+            tongues: Vec::new(),
+        }
+    }
+
+    fn cold_land<'a>(&'a self, z: &'a [f64], flow: &'a Flow) -> Land<'a> {
+        Land {
+            grid: &self.grid,
+            z,
+            flow,
+            lat: &self.lat,
+            peak: &self.ice.peak,
+            sheet: &self.ice.depth,
         }
     }
 
     /// The rivers over the final ground, and the lakes they can fill. During the
     /// epochs, every hollow is a lake that gathers sediment.
     pub fn waters(&self) -> Waters {
+        let grid = &self.grid;
         let mut z = self.above_sea();
-        let silt = floors(&self.grid, &z);
+        let mut silt = floors(grid, &z);
         add(&mut z, &silt);
-        let sky = self.climate(&z, &ocean(&self.grid, &z));
-        let loss = |c: usize| self.lake_loss(c, z[c], &sky);
-        let flow = Flow::balanced(&self.grid, &z, &self.runoff, loss);
+        let run = |z: &[f64]| {
+            let sky = self.climate(z, &ocean(grid, z));
+            let loss = |c: usize| self.lake_loss(c, z[c], &sky);
+            let flow = Flow::balanced(grid, z, &self.runoff, loss);
+            (sky, flow)
+        };
+
+        let place = |c| grid.place(c);
+        // The sea enters the valleys that old glaciers dug.
+        let troughs = self.cold_land(&z, &run(&z).1).troughs();
+        let cut = fjords::carve(grid, &mut z, &troughs, 0.0, &place);
+        update(&mut silt, |c, v| *v -= cut[c]);
+        let (sky, flow) = run(&z);
+        let glaciers = self
+            .cold_land(&z, &flow)
+            .glaciers(&sky.liquid, &self.summer(&z), &troughs);
+        let tongues = fjords::cover(grid, &z, &flow.routes.sea, &glaciers, 0.0, &place);
         Waters {
+            cut,
+            troughs,
+            glaciers,
+            tongues,
             stored: flow.routes.depth.clone(),
             flow,
             climate: sky,
