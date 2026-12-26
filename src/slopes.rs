@@ -1,6 +1,7 @@
 //! Rockfalls, landslides and creeping soil, and the water held in the ground.
 
 use crate::grid::{AROUND, Grid, each, update};
+use crate::plants;
 use rayon::prelude::*;
 
 /// Depths moved since the start of a call.
@@ -40,7 +41,9 @@ pub struct Slopes {
     pub creep: f64,
 }
 
-/// Move rubble and soil down to stable slopes. `wet` is how soaked the ground is.
+/// Move rubble and soil down to stable slopes. `wet` is how soaked the ground is,
+/// `cover` how many plants hold it.
+#[allow(clippy::too_many_arguments)]
 pub fn gravity(
     grid: &Grid,
     z: &mut Vec<f64>,
@@ -49,6 +52,7 @@ pub fn gravity(
     wet: &[f64],
     level: f64,
     slopes: &Slopes,
+    cover: &(dyn Fn(usize) -> f64 + Sync),
 ) -> Moved {
     let zero = || vec![0.0; z.len()];
     let mut moved = Moved {
@@ -65,12 +69,14 @@ pub fn gravity(
             if height[c] <= level {
                 return Ground::default();
             }
+            let cover = cover(c);
             Ground {
                 // Thresholds at the scale of the grid, not angles of rock faces.
                 failure: slopes.steep
                     * (0.43 - 0.14 * (rock[c] - 1.0) - 0.10 * wet[c]).clamp(0.21, 0.56),
-                friction: slopes.steep * (0.33 - 0.21 * wet[c]).clamp(0.12, 0.33),
-                creep: (0.006 + 0.012 * wet[c]) * slopes.creep,
+                friction: slopes.steep
+                    * ((0.33 - 0.21 * wet[c]).clamp(0.12, 0.33) + plants::grip(cover)).max(0.1),
+                creep: (0.006 + 0.012 * wet[c]) * slopes.creep * plants::creep(cover),
                 // Each of eight faces can spend at most one eighth of each budget.
                 bare: (-soil[c] / 8.0).exp() / 8.0,
                 soil: soil[c] / 8.0,
@@ -252,6 +258,7 @@ mod tests {
             &[0.5; 400],
             0.0,
             &slopes,
+            &|_| 0.5,
         );
         assert!((z.iter().sum::<f64>() - before).abs() < 1e-6);
         let loose = 400.0 + moved.falls.iter().sum::<f64>();

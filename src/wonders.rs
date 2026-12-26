@@ -21,9 +21,10 @@ pub const DROWNED_TOWERS: u8 = 5;
 pub const FALL: u8 = 6;
 pub const DRUMS: u8 = 7;
 pub const SEA_STACKS: u8 = 8;
+pub const BLUE_HOLE: u8 = 9;
 
 /// Names of the kinds, from 1.
-pub const NAMES: [&str; 8] = [
+pub const NAMES: [&str; 9] = [
     "lagoon dunes",
     "tepuis",
     "stone pillars",
@@ -32,6 +33,7 @@ pub const NAMES: [&str; 8] = [
     "highest waterfall",
     "rock drums",
     "sea stacks",
+    "blue hole",
 ];
 
 /// How well the best place for a wonder suits it.

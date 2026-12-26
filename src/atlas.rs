@@ -6,6 +6,7 @@ use crate::dunes::{self, Desert, Sands};
 use crate::flood::basins;
 use crate::grid::{Grid, each};
 use crate::life::{Life, Sky, Traits};
+use crate::plants;
 use crate::relief::Relief;
 use crate::rivers::{Routes, section};
 use crate::rock;
@@ -233,6 +234,12 @@ impl Atlas {
             taken: &each(n, |c| pool[c] || sands.part[c] > 0.0 || part[c] > 0.05),
         });
         let mean = each(n, |c| waters.climate.mean(c));
+        let plants = each(n, |c| {
+            if routes.sea[c] || pool[c] {
+                return 0.0;
+            }
+            plants::cover(mean[c], ground[c], world.lat[c]).0 * (-ice[c] / 5.0).exp()
+        });
         let towers = Towers::new(&Country {
             seed: world.seed,
             grid: g,
@@ -331,6 +338,7 @@ impl Atlas {
             ("aquifer", &world.ground),
             ("baseflow", &world.springs),
             ("exposure", &world.waves),
+            ("plants", &plants),
             ("sediment", &sediment),
             ("lava", &world.lava),
             ("ice", &ice),
@@ -504,18 +512,36 @@ impl Atlas {
         };
         let all = std::iter::once(&first).chain(&life.towers.verdicts);
         lines.extend(all.map(|v| v.to_string()));
-        if let Values::F64(list) = self.layer("wonders")
-            && let Some(fall) = list.chunks(4).find(|w| w[0] == wonders::FALL as f64)
-        {
-            let fall = Verdict {
-                kind: wonders::FALL,
-                at: Some([fall[1], fall[2]]),
-                fits: Vec::new(),
+        // Those of the fine relief.
+        for kind in [wonders::FALL, wonders::BLUE_HOLE] {
+            let Values::F64(list) = self.layer("wonders") else {
+                continue;
             };
-            lines.push(fall.to_string());
+            let found = list.chunks(4).find(|w| w[0] == kind as f64);
+            let missing =
+                matches!(self.layer("wonders_left_out"), Values::U8(v) if v.contains(&kind));
+            if found.is_some() || missing {
+                let at = found.map(|w| [w[1], w[2]]);
+                let fits = Vec::new();
+                lines.push(Verdict { kind, at, fits }.to_string());
+            }
         }
         lines.push(String::new());
         lines.join("\n")
+    }
+
+    /// Add one row to a list of numbers.
+    fn extend(&mut self, name: &str, row: &[f64]) {
+        let layer = self.layers.iter_mut().find(|l| l.name == name);
+        if let Some(Layer {
+            shape,
+            values: Values::F64(list),
+            ..
+        }) = layer
+        {
+            list.extend(row);
+            shape[0] += 1;
+        }
     }
 
     /// Add the fine relief and its biomes, without their padding.
@@ -525,12 +551,26 @@ impl Atlas {
         // The highest waterfall of the world is a wonder.
         let falls = &relief.falls;
         if let Some(fall) = falls.iter().max_by(|a, b| a[2].total_cmp(&b[2])) {
-            let wonders = self.layers.iter_mut().find(|l| l.name == "wonders");
-            if let Some(Layer { shape, values, .. }) = wonders
-                && let Values::F64(list) = values
-            {
-                list.extend([wonders::FALL as f64, fall[0], fall[1], 0.0]);
-                shape[0] += 1;
+            self.extend("wonders", &[wonders::FALL as f64, fall[0], fall[1], 0.0]);
+        }
+        match relief.reefs.hole {
+            Some([east, north]) => {
+                self.extend("wonders", &[wonders::BLUE_HOLE as f64, east, north, 0.3]);
+            }
+            None => {
+                let missing = self
+                    .layers
+                    .iter_mut()
+                    .find(|l| l.name == "wonders_left_out");
+                if let Some(Layer {
+                    shape,
+                    values: Values::U8(list),
+                    ..
+                }) = missing
+                {
+                    list.push(wonders::BLUE_HOLE);
+                    shape[0] += 1;
+                }
             }
         }
         let mut put = |name, shape: &[usize], values| {
@@ -546,6 +586,8 @@ impl Atlas {
             Values::F32(v.collect())
         };
         put("waterfalls", &[falls.len(), 4], Values::F64(falls.concat()));
+        let atolls = &relief.reefs.atolls;
+        put("atolls", &[atolls.len(), 3], Values::F64(atolls.concat()));
         put("fine_z", &shape, metres(relief.z));
         put("fine_sediment", &shape, metres(relief.sediment));
         put("fine_sand", &shape, metres(relief.sand));

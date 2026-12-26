@@ -39,9 +39,10 @@ pub const SEMI_DESERT: u8 = 22;
 pub const DRY_SCRUB: u8 = 23;
 pub const SAND_SEA: u8 = 24;
 pub const WHITE_DUNES: u8 = 25;
+pub const CORAL_REEF: u8 = 26;
 
 /// Append only. The index is stored in the atlas.
-pub const BIOMES: [Biome; 26] = [
+pub const BIOMES: [Biome; 27] = [
     biome("ocean", [19, 59, 86]),
     biome("lake", [59, 164, 203]),
     biome("ice", [238, 246, 250]),
@@ -68,6 +69,7 @@ pub const BIOMES: [Biome; 26] = [
     biome("mediterranean scrub", [172, 144, 80]),
     biome("sand sea", [252, 220, 126]),
     biome("lagoon dunes", [250, 240, 228]),
+    biome("coral reef", [255, 142, 124]),
 ];
 
 /// One cell as the plants see it.

@@ -5,6 +5,7 @@ use crate::fjords;
 use crate::flood::basins;
 use crate::grid::{Grid, add, each, update};
 use crate::noise::Noise;
+use crate::reefs::Reefs;
 use crate::rivers::{Flow, Routes};
 use crate::rock::{self, Column};
 use crate::shores;
@@ -39,6 +40,8 @@ pub struct Relief {
     pub glacier: Vec<bool>,
     /// Depth of the sand of the dunes, part of the sediment. `dunes::raise` lays it.
     pub sand: Vec<f64>,
+    /// `reefs::raise` grows them.
+    pub reefs: Reefs,
 
     /// Water running through each cell, in m3/s.
     pub flow: Vec<f64>,
@@ -310,7 +313,17 @@ impl Relief {
             let before = z.clone();
             let flow = run_off(world, &lens, &waters.climate, &z, &runoff);
             wear(&grid, &mut z, &mut stock, &flow, &ease, &bed, &hollow);
-            gravity(&grid, &mut z, &mut stock, &ease, &wet, 0.0, &slopes);
+            // The plants have already shaped the land of the simulation.
+            gravity(
+                &grid,
+                &mut z,
+                &mut stock,
+                &ease,
+                &wet,
+                0.0,
+                &slopes,
+                &|_| 0.5,
+            );
             // The crust rises as it gets lighter, and regions keep their height.
             let wide = grid.coarser(region);
             let lost = wide.average(region, |c| {
@@ -374,6 +387,7 @@ impl Relief {
             z,
             sediment: stock,
             sand: vec![0.0; n],
+            reefs: Reefs::default(),
 
             rock,
             water: depth,

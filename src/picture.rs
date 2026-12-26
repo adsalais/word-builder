@@ -1,7 +1,7 @@
 //! A picture of a world: relief, biomes, and what their colours mean. North up.
 
 use crate::atlas::{Atlas, Values};
-use crate::biomes::{BIOMES, GLACIER, ICE, LAKE, OCEAN, SEA_ICE, STEPPE};
+use crate::biomes::{BIOMES, CORAL_REEF, GLACIER, ICE, LAKE, OCEAN, SEA_ICE, STEPPE};
 use crate::grid::{AROUND, Grid};
 use crate::relief::Relief;
 use crate::world::YEAR;
@@ -315,7 +315,7 @@ fn legend(high: usize, biomes: impl Iterator<Item = u8>) -> Canvas {
     const WIDE: usize = 520;
     let mut count = [0usize; BIOMES.len()];
     biomes.for_each(|b| count[b as usize] += 1);
-    let at_sea = |k: usize| [OCEAN, SEA_ICE].contains(&(k as u8));
+    let at_sea = |k: usize| [OCEAN, SEA_ICE, CORAL_REEF].contains(&(k as u8));
     let land: usize = (0..count.len())
         .filter(|&k| !at_sea(k))
         .map(|k| count[k])
@@ -389,8 +389,8 @@ impl Relief {
         let color = |c: usize, living: bool| {
             let z = self.z[c];
             if self.sea[c] {
-                return if living && biome[c] == SEA_ICE {
-                    BIOMES[SEA_ICE as usize].rgb.map(f64::from)
+                return if living && [SEA_ICE, CORAL_REEF].contains(&biome[c]) {
+                    BIOMES[biome[c] as usize].rgb.map(f64::from)
                 } else {
                     palette(&SEA, z)
                 };

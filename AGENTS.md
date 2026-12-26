@@ -17,8 +17,11 @@ Diverse and surprising landscapes matter more than physical accuracy.
   `dunes.rs` finds where the wind gathers the sand of the deserts, and lays the
   dunes on the fine relief.
   `wonders.rs` names the natural wonders and places the lagoon dunes.
-  `towers.rs` places the wonders made of towers of rock, and the common hills of
+    `towers.rs` places the wonders made of towers of rock, and the common hills of
   limestone.
+  `plants.rs` tells how plants hold the ground during the epochs.
+  `reefs.rs` raises old volcanoes in the open sea, then grows the coral reefs on
+  the fine relief.
 - `worlds/`: atlases and pictures made by the Rust version, not in git.
 - `experiments/`: the Python prototype the Rust was ported from. It is kept but
   no longer updated: the Rust has moved on, and the same seed gives another
@@ -83,7 +86,19 @@ north, area in km2, wind (two numbers) and kind.
 The processes were tuned at 2 km. What moves by a number of cells or passes
 must scale with `Grid::detail`, or a finer grid weakens it.
 
+Plants only act during the epochs, at 1 km: roots weaken small streams and hold
+the soil on steeper slopes, bare dry ground is cut into gullies. At a cover of one
+half they change nothing. The fine relief must not draw them. `plants` is their
+cover, from 0 to 1.
+
+Coral grows on the seaward edge of shallows under 45 m, where the sea is warmer
+than about 21 °C and no river brings mud. A chain of five volcanoes crosses a warm
+open sea: one still active, one behind a barrier reef, three sunk to atolls. A
+narrow sea holds fewer. The layer `atolls` lists all rings of reef: east, north and
+area in km2. The simulation holds their volcanoes, only the fine relief their reefs.
+
 ## Natural wonders
+
 
 A natural wonder is a feature that happens once in the world. Each one looks for
 the best place that its nature allows. It must grow out of the country around it:
@@ -106,7 +121,10 @@ the kinds that are missing.
 7. Rock drums, after Meteora in Greece: a few huge towers of conglomerate, in a
    temperate land.
 8. Sea stacks, after the Old Man of Hoy in Scotland: cliffs of 150 m and stacks,
-   on a coast of the north.
+      on a coast of the north.
+9. Blue hole, after the one of Belize: a round hole 125 m deep in the lagoon of an
+   atoll. Only on the fine relief.
+
 
 2 to 5 and 7 are steps of one story: cracks open in a thick rock and its walls
 move back. They come after the erosion of the fine relief, as rain sinks into

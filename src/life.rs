@@ -1,7 +1,7 @@
 //! What decides the biomes, kept from the simulation so that the fine relief can
 //! find its own.
 
-use crate::biomes::{COLD_DESERT, HOT_DESERT, Place, SAND_SEA};
+use crate::biomes::{COLD_DESERT, CORAL_REEF, HOT_DESERT, Place, SAND_SEA};
 use crate::dunes::Sands;
 use crate::grid::{Grid, each};
 use crate::relief::{Lens, Relief};
@@ -81,6 +81,9 @@ impl Life {
         }
         let lens = Lens::new(&self.grid, *grid, self.seed);
         each(n, |c| {
+            if relief.sea[c] && relief.reefs.part.get(c).is_some_and(|v| *v > 0) {
+                return CORAL_REEF;
+            }
             let at = lens.at(c);
             let near = |k: usize| {
                 let s = &self.sky[k];
