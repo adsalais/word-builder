@@ -3,9 +3,10 @@
 //! where they are narrow, far out in front of a lagoon where they are wide, and in
 //! a ring where the island in the middle has sunk. Metres.
 
+use crate::beaches::smooth;
 use crate::continent::{Continent, MARGIN};
 use crate::flood::{basins, connected};
-use crate::fourier::blur;
+
 use crate::grid::{AROUND, Grid, each, ramp, update};
 use crate::life::Life;
 use crate::noise::Noise;
@@ -227,11 +228,12 @@ const HOLE: f64 = 320.0;
 pub fn raise(life: &Life, relief: &mut Relief) {
     let grid = relief.grid;
     let n = grid.cells();
-    let floor = smooth(&grid, &relief.z);
+    // Without its roughness, or each bump would have its reef.
+    let floor = smooth(&grid, |c| relief.z[c].clamp(-160.0, 4.0), 1000.0, 1100.0);
     let noise = |key, width| Noise::new(life.seed, key, width);
-    let [light, broad, bodies, passes, islets, heads] = [
+    let home = home(life.seed);
+    let [light, bodies, passes, islets, heads] = [
         (243, 7000.0),
-        (244, 30000.0),
         (245, 3000.0),
         (246, 5200.0),
         (247, 1700.0),
@@ -256,11 +258,11 @@ pub fn raise(life: &Life, relief: &mut Relief) {
             return 0f32;
         }
         let [temp] = life.grid.between(|k| [life.sky[k].temp], lens.at(c));
-        let warm = ramp((temp - COOL) / (WARM - COOL));
+        let warm = warmth(temp);
         let (x, y) = grid.place(c);
         // Whole stretches of coast have none. Far from land the water is clear.
         let far = ramp((shore[c] as f64 - 5000.0) / 5000.0);
-        let luck = ramp(0.55 + 0.9 * broad.at(x, y));
+        let luck = home(x, y);
         (warm * (1.0 - mud[c] as f64) * (far + (1.0 - far) * luck)) as f32
     });
 
@@ -332,21 +334,35 @@ pub fn raise(life: &Life, relief: &mut Relief) {
     relief.reefs.hole = blue_hole(relief, &islands.inside, &near);
 }
 
-/// Height of the sea floor without its roughness, or each bump would have its reef.
-fn smooth(grid: &Grid, z: &[f64]) -> Vec<f32> {
-    let times = ((1000.0 / grid.h) as usize).max(1);
-    let wide = grid.coarser(times);
-    let floor = wide.average(times, |c| z[c].clamp(-160.0, 4.0));
-    let floor = blur(&floor, wide.cols, 1100.0 / wide.h);
+/// Stretches of coast where coral is more or less at home.
+fn home(seed: u64) -> impl Fn(f64, f64) -> f64 + Sync {
+    let broad = Noise::new(seed, 244, 30000.0);
+    move |x, y| ramp(0.55 + 0.9 * broad.at(x, y))
+}
+
+fn warmth(temp: f64) -> f64 {
+    ramp((temp - COOL) / (WARM - COOL))
+}
+
+/// How much coral stands before each shore during an epoch, from 0 to 1.
+pub fn guard(
+    seed: u64,
+    grid: &Grid,
+    shore: impl Fn(usize) -> bool + Sync + Send,
+    temp: &[f64],
+) -> Vec<f32> {
+    let home = home(seed);
     each(grid.cells(), |c| {
-        let at = |v: usize| (v as f64 + 0.5) / times as f64;
-        let place = (at(c % grid.cols), at(c / grid.cols));
-        wide.between(|k| [floor[k]], place)[0] as f32
+        if !shore(c) || temp[c] <= COOL {
+            return 0.0;
+        }
+        let (x, y) = grid.place(c);
+        (warmth(temp[c]) * home(x, y)) as f32
     })
 }
 
 /// How much mud and fresh water the rivers bring, from 0 to 1.
-fn mud(relief: &Relief) -> Vec<f32> {
+pub fn mud(relief: &Relief) -> Vec<f32> {
     let grid = &relief.grid;
     let mut mud = vec![0f32; grid.cells()];
     for c in (0..mud.len()).filter(|&c| !relief.sea[c] && relief.flow[c] > 2.0) {

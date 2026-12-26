@@ -4,7 +4,7 @@ use std::process::exit;
 use world_builder::atlas::Atlas;
 use world_builder::relief::Relief;
 use world_builder::world::{Settings, World};
-use world_builder::{dunes, reefs, wonders};
+use world_builder::{beaches, dunes, reefs, wonders};
 
 const USAGE: &str = "\
 world-builder [options]
@@ -84,6 +84,7 @@ fn main() {
         dunes::raise(&atlas.life, &mut relief);
         wonders::raise(&atlas.life, &mut relief);
         reefs::raise(&atlas.life, &mut relief);
+        beaches::lay(&atlas.life, &mut relief);
         let biome = atlas.life.biomes(&relief);
         written(&picture, relief.draw(&picture, &biome, &atlas.life.oases));
         atlas.refine(relief, &biome);

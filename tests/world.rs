@@ -4,7 +4,7 @@ use world_builder::atlas::{Atlas, Values};
 use world_builder::biomes::{BIOMES, CORAL_REEF, OCEAN, SEA_ICE};
 use world_builder::relief::Relief;
 use world_builder::world::{Settings, World, YEAR};
-use world_builder::{dunes, reefs, wonders};
+use world_builder::{beaches, dunes, reefs, wonders};
 
 fn grown(seed: u64, epochs: usize) -> Atlas {
     let mut world = World::new(&Settings {
@@ -116,6 +116,12 @@ fn the_fine_relief_keeps_the_world_and_its_rivers() {
         assert!(sand == 0.0 || sand > 0.0 && !wet);
     }
     reefs::raise(&life, &mut relief);
+    beaches::lay(&life, &mut relief);
+    let sandy = (0..relief.z.len()).filter(|&c| relief.beach[c]);
+    assert!(sandy.clone().count() > 20);
+    for c in sandy {
+        assert!(!relief.sea[c] && (0.0..4.0).contains(&relief.z[c]) && relief.sediment[c] >= 2.0);
+    }
     let biome = life.biomes(&relief);
 
     for (c, &kind) in biome.iter().enumerate() {

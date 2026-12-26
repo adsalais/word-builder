@@ -286,6 +286,48 @@ pub fn swamps(grid: &Grid, z: &[f64], flow: &Flow, built: &[(usize, f64)]) -> Ve
     swamp
 }
 
+/// Channels that the tide keeps open between the sea and the lagoons behind a low
+/// bar, as cells with their new height. A lake there would be salt, and the fine
+/// relief would open it.
+pub fn inlets(grid: &Grid, z: &[f64], flow: &Flow) -> Vec<(usize, f64)> {
+    /// Highest surface of a lagoon and top of its bar, and longest channel.
+    const SURFACE: f64 = 2.0;
+    const BAR: f64 = 4.0;
+    const LONG: f64 = 12000.0;
+    /// Height of the floor of the channel.
+    const FLOOR: f64 = -1.0;
+    let routes = &flow.routes;
+    let mut out = Vec::new();
+    for lagoon in basins(grid, &routes.lake) {
+        let level = |c: usize| z[c] + routes.depth[c];
+        let low = lagoon.iter().any(|&c| z[c] < 0.0);
+        if !low || lagoon.iter().any(|&c| level(c) > SURFACE) {
+            continue;
+        }
+        let largest = lagoon
+            .iter()
+            .max_by(|&&a, &&b| flow.q[a].total_cmp(&flow.q[b]));
+        let mut at = *largest.unwrap();
+        let mut way = Vec::new();
+        // The bar, once out of the lagoon.
+        let most = lagoon.len() + (LONG / grid.h) as usize;
+        for _ in 0..most {
+            if z[at] > FLOOR {
+                way.push((at, FLOOR));
+            }
+            match flow.next(at) {
+                Some(next) if routes.sea[next] => {
+                    out.append(&mut way);
+                    break;
+                }
+                Some(next) if z[next] < BAR => at = next,
+                _ => break,
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,6 +376,28 @@ mod tests {
         for c in 1..4 {
             assert_eq!((rain[0][c], rain[1][c]), (before[0][c], before[1][c]));
         }
+    }
+
+    #[test]
+    fn the_tide_opens_a_low_lagoon_but_not_a_lake() {
+        let (grid, z, lake) = valley();
+        assert!(inlets(&grid, &z, &lake).is_empty());
+        // The same bowl at the level of the sea, behind a low bar.
+        let low = each(z.len(), |c| match c % grid.cols {
+            _ if z[c] < 0.0 => z[c],
+            30..45 if (25..35).contains(&(c / grid.cols)) => -2.0,
+            5..30 => 1.0 + 0.002 * (c % grid.cols) as f64,
+            _ => z[c] + 5.0,
+        });
+        let before = flow(&grid, &low);
+        let c = 30 * grid.cols + 38;
+        assert!(before.routes.lake[c] && !before.routes.sea[c]);
+        let mut open = low.clone();
+        for (c, height) in inlets(&grid, &low, &before) {
+            assert!(height < low[c]);
+            open[c] = height;
+        }
+        assert!(flow(&grid, &open).routes.sea[c]);
     }
 
     #[test]

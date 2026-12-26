@@ -1,5 +1,6 @@
 //! One world and its history, in steps of 2000 years.
 
+use crate::beaches::{bays, shelter};
 use crate::beds::{self, Beds};
 use crate::coast::{Shelf, waves};
 use crate::continent::{Continent, MARGIN};
@@ -736,7 +737,15 @@ impl World {
         let troughs = self.cold_land(&z, &run(&z).1).troughs();
         let cut = fjords::carve(grid, &mut z, &troughs, 0.0, &place);
         update(&mut silt, |c, v| *v -= cut[c]);
-        let (sky, flow) = run(&z);
+        let (mut sky, mut flow) = run(&z);
+        let inlets = shores::inlets(grid, &z, &flow);
+        if !inlets.is_empty() {
+            for (c, height) in inlets {
+                silt[c] += height - z[c];
+                z[c] = height;
+            }
+            (sky, flow) = run(&z);
+        }
         let glaciers = self
             .cold_land(&z, &flow)
             .glaciers(&sky.liquid, &self.summer(&z), &troughs);
@@ -782,13 +791,17 @@ impl World {
         let z = self.above_sea();
         self.waves = waves(&grid, &z, sea);
         let beside = grid.around(&each(n, |c| if sea[c] { 1.0 } else { 0.0 }));
+        let shore = |c: usize| !sea[c] && beside[c] > 0.0;
+        let bay = bays(&grid, sea);
+        let coral = reefs::guard(self.seed, &grid, shore, &self.temp);
         let worn = each(n, |c| {
-            if sea[c] || beside[c] == 0.0 {
+            if !shore(c) {
                 return 0.0;
             }
             // The shore moves back by as many metres on every grid.
             let depth = 7.0 * grid.detail() as f64;
-            (self.waves[c] * self.erodibility[c] * depth).min((z[c] + 0.2).max(0.0))
+            let force = self.waves[c] * shelter(bay[c] as f64, coral[c] as f64);
+            (force * self.erodibility[c] * depth).min((z[c] + 0.2).max(0.0))
         });
         let power = each(n, |c| {
             // Against a river of 0.4 m of runoff a year.

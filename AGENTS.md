@@ -20,6 +20,7 @@ Diverse and surprising landscapes matter more than physical accuracy.
     `towers.rs` places the wonders made of towers of rock, and the common hills of
   limestone.
   `plants.rs` tells how plants hold the ground during the epochs.
+    `beaches.rs` lays sand at the bottom of bays and behind reefs.
   `reefs.rs` raises old volcanoes in the open sea, then grows the coral reefs on
   the fine relief.
 - `worlds/`: atlases and pictures made by the Rust version, not in git.
@@ -97,7 +98,14 @@ open sea: one still active, one behind a barrier reef, three sunk to atolls. A
 narrow sea holds fewer. The layer `atolls` lists all rings of reef: east, north and
 area in km2. The simulation holds their volcanoes, only the fine relief their reefs.
 
+Sand beaches lie at the bottom of bays that some waves reach, and here and there
+behind reefs. Headlands, muddy mouths and frozen shores have none: about a tenth of
+the shore. They are a biome of the fine relief. During the epochs, bays and corals
+take away up to 80% of the wear by waves. The tide keeps low lagoons near the sea
+open, so they are sea on both maps.
+
 ## Natural wonders
+
 
 
 A natural wonder is a feature that happens once in the world. Each one looks for
