@@ -1,11 +1,12 @@
 //! Valleys and slopes that the simulation is too coarse to hold, carved over
 //! the whole map once its history is over. Heights in metres above the sea.
 
-use crate::fjords;
-use crate::flood::basins;
-use crate::grid::{Grid, add, each, update};
+use crate::flood::{basins, ocean};
+use crate::geology;
+use crate::grid::{Grid, add, each, ramp, update};
+use crate::landforms::{self, Mark};
 use crate::noise::Noise;
-use crate::reefs::Reefs;
+use crate::reefs::{self, Reefs};
 use crate::rivers::{Flow, Routes};
 use crate::rock::{self, Column};
 use crate::shores;
@@ -13,6 +14,7 @@ use crate::slopes::{Slopes, gravity};
 use crate::tables::Site;
 use crate::towers::Towers;
 use crate::world::{World, YEAR, level_bed};
+use crate::{beaches, coast, fjords};
 
 /// Rounds of erosion, and the epochs each one stands for.
 const ROUNDS: usize = 8;
@@ -20,6 +22,8 @@ const EPOCHS: f64 = 2.0;
 /// Smallest basin of the simulation that the fine relief keeps, in its cells.
 /// Smaller ones come from the roughness of its grid.
 const BASIN: usize = 4;
+/// Smallest lake of the fine relief, in m2.
+const POND: f64 = 4.0e5;
 /// Side of the regions that keep their mean height, in metres.
 const REGION: f64 = 8000.0;
 /// Largest shift of the ground sideways, in cells of the simulation. Straight
@@ -307,6 +311,22 @@ impl Relief {
             steep: 1.7,
             creep: 2.0,
         };
+        // Bare and dry marl keeps its gullies. Tables and rivers keep their edges.
+        let soft = each(n, |c| {
+            if bed[c].is_finite() || z[c] <= 2.0 {
+                return 0.0;
+            }
+            let read = |k: usize| {
+                let kind = world.geology.kind[k];
+                let green = if kind == geology::LOWLAND {
+                    ramp(2.0 * world.roots[k])
+                } else {
+                    1.0
+                };
+                [geology::rounding(kind) * green * (1.0 - tables.part[k])]
+            };
+            from.between(read, lens.at(c))[0] as f32
+        });
         for round in 0..ROUNDS {
             sink(&mut z, &mut stock, &bed);
             if round % 2 == 0 {
@@ -314,7 +334,12 @@ impl Relief {
             }
             let before = z.clone();
             let flow = run_off(world, &lens, &waters.climate, &z, &runoff);
-            wear(&grid, &mut z, &mut stock, &flow, &ease, &bed, &hollow);
+            let cut = each(n, |c| {
+                let kind = world.geology.kind[lens.cell(lens.at(c))];
+                ease[c] * geology::streams(kind, flow.q[c] / YEAR)
+            });
+            wear(&grid, &mut z, &mut stock, &flow, &cut, &bed, &hollow);
+            landforms::round(&grid, &mut z, &mut stock, &soft);
             // The plants have already shaped the land of the simulation.
             gravity(
                 &grid,
@@ -356,8 +381,56 @@ impl Relief {
                 each(n, |c| flow.area[c] as f32)
             };
             let tall = towers.raise(seed, from, &lens, &grid, &z, &area);
+            let mut near = vec![false; n];
+            for &(c, _) in &tall {
+                near[c as usize] = true;
+            }
             stand(&mut z, &mut stock, &mut first, tall);
             level_hollows(&grid, &hollow, &mut z, &mut stock, &bed);
+            let shield = |k: usize| {
+                let is = world.geology.kind[k] == geology::SHIELD;
+                [is as u8 as f64 * (1.0 - tables.part[k]), world.lat[k]]
+            };
+            let spot = |c: usize| {
+                let [shield, lat] = from.between(shield, lens.at(c));
+                landforms::Spot { shield, lat }
+            };
+            // Small streams may move aside.
+            let free = |c: usize| !hollow[c] && !bed[c].is_finite() && !near[c] && area[c] < 4.0e7;
+            for mark in [Mark::Dome, Mark::Hollow] {
+                let new = landforms::marks(mark, seed, &grid, &z, spot, free);
+                stand(&mut z, &mut stock, &mut first, new);
+                if mark == Mark::Dome {
+                    level_hollows(&grid, &hollow, &mut z, &mut stock, &bed);
+                }
+            }
+        }
+        {
+            let sea = ocean(&grid, &z);
+            let around = beaches::embrace(&grid, &sea);
+            let ease = ground.ease(&ground.rock(&z, &stock, &first, &raised));
+            let force = |c: usize| {
+                let read = |k: usize| [world.waves[k], reefs::warmth(world.temp[k])];
+                let [waves, warm] = from.between(read, lens.at(c));
+                waves * beaches::exposure(around[c], 0.6 * warm)
+            };
+            for (c, floor) in coast::cliffs(&grid, &z, &sea, force, &ease) {
+                z[c] = floor;
+                stock[c] = 0.0;
+            }
+        }
+        // Mud fills the ponds, or dry basins would be speckled with them. The second
+        // time, those that the first left in the deepest spots.
+        for _ in 0..2 {
+            let routes = run_off(world, &lens, &waters.climate, &z, &runoff).routes;
+            for pond in basins(&grid, &routes.lake) {
+                if pond.len() as f64 * grid.h * grid.h < POND {
+                    for c in pond {
+                        stock[c] += routes.depth[c];
+                        z[c] += routes.depth[c];
+                    }
+                }
+            }
         }
         let flow = run_off(world, &lens, &waters.climate, &z, &runoff);
         for (c, height) in shores::deltas(&grid, &z, &flow) {
@@ -489,7 +562,7 @@ struct Ground<'a> {
     lens: &'a Lens<'a>,
     towers: &'a Towers,
     /// Column values of the simulation, and the rock laid down during the run.
-    columns: Vec<[f64; 6]>,
+    columns: Vec<[f64; 7]>,
     laid: Vec<f64>,
 }
 
@@ -500,7 +573,7 @@ impl<'a> Ground<'a> {
         Ground {
             columns: each(cells, |c| {
                 let v = world.column(c, caps[c]);
-                [v.before, v.datum, v.folds, v.cap, v.hot, v.base]
+                [v.before, v.datum, v.folds, v.cap, v.hot, v.base, v.warp]
             }),
             laid: each(cells, |c| world.beds.thickness(c)),
             world,
@@ -523,9 +596,10 @@ impl<'a> Ground<'a> {
             if let Some(rock) = world.beds.top[k].rock
                 && first[c] as f64 - bed < self.laid[k]
             {
-                return rock;
+                return geology::young(world.geology.kind[k], rock);
             }
-            let [before, datum, folds, cap, hot, base] = lens.from.between(|k| self.columns[k], at);
+            let [before, datum, folds, cap, hot, base, warp] =
+                lens.from.between(|k| self.columns[k], at);
             let column = Column {
                 before,
                 datum,
@@ -534,6 +608,9 @@ impl<'a> Ground<'a> {
                 hot,
                 base,
                 level: world.level,
+                kind: world.geology.kind[k],
+                warp,
+
                 table: world.tables.style(k).and_then(|style| {
                     let read = |k: usize| [world.tables.part[k], world.table_top(k)];
                     let [part, top] = lens.from.between(read, at);
@@ -552,7 +629,7 @@ impl<'a> Ground<'a> {
             let [weathered, broad] = lens
                 .from
                 .between(|k| [world.weathered[k], world.background[k].0], at);
-            0.65 * rock::physical(rock[c], weathered).0 + 0.35 * broad
+            rock::ease(rock::physical(rock[c], weathered).0, broad)
         })
     }
 }

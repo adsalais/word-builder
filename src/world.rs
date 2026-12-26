@@ -1,6 +1,6 @@
 //! One world and its history, in steps of 2000 years.
 
-use crate::beaches::{bays, shelter};
+use crate::beaches::{bay, embrace, exposure};
 use crate::beds::{self, Beds};
 use crate::coast::{Shelf, waves};
 use crate::continent::{Continent, MARGIN};
@@ -8,8 +8,10 @@ use crate::crust::{self, Flexure, Folding};
 use crate::fjords::{self, Fjords, Land, Piece};
 use crate::flood::{basins, flooded, ocean};
 use crate::fourier::blur;
-use crate::grid::{AROUND, Grid, add, each, update};
+use crate::geology::{self, Geology};
+use crate::grid::{AROUND, Grid, add, each, ramp, update};
 use crate::ice::{Ice, WINDOW};
+use crate::landforms;
 use crate::plants;
 use crate::rain::{Climate, climate};
 use crate::reefs::{self, Chain};
@@ -81,6 +83,7 @@ pub struct World {
     pub tables: Tables,
     pub fjords: Fjords,
     pub(crate) layers: Layers,
+    pub geology: Geology,
     /// Ease of wearing and permeability before layers are known.
     pub(crate) background: Vec<(f64, f64)>,
     folding: Folding,
@@ -111,7 +114,7 @@ pub struct World {
     pub springs: Vec<f64>,
     pub waves: Vec<f64>,
     /// How plants hold the ground, 0.5 where they change nothing.
-    roots: Vec<f64>,
+    pub(crate) roots: Vec<f64>,
     pub ice: Ice,
     pub beds: Beds,
     pub rock: Vec<u8>,
@@ -181,6 +184,13 @@ impl World {
         let tables = Tables::new(seed, &grid, &mut continent, &lat);
         let fjords = Fjords::new(seed, &grid, &continent, &lat);
         let chain = reefs::chain(seed, &grid, &mut continent, &lat);
+        let geology = Geology::new(seed, &grid, &continent, &tables, &fjords.swell);
+        landforms::shape(seed, &grid, &geology, &mut continent, |c| {
+            if chain.lava.get(c).is_some_and(|v| *v > 0.0) {
+                return 0.0;
+            }
+            (1.0 - tables.part[c]) * (1.0 - fjords.swell[c].clamp(0.0, 1.0))
+        });
         let z = continent.height.clone();
         // Thin oceanic crust moves as a whole, with little folding.
         let root = blur(&z, grid.cols, 30000.0 / grid.h);
@@ -203,6 +213,7 @@ impl World {
             grid,
             land,
             layers: Layers::new(seed),
+            geology,
             background: each(n, |c| (continent.rock[c], perm[c])),
             folding,
             flexure: Flexure::new(&grid),
@@ -296,6 +307,8 @@ impl World {
             base: self.z[c] - self.level - self.stock[c] - thick,
             level: self.level,
             table: self.table(c),
+            kind: self.geology.kind[c],
+            warp: self.geology.warp[c],
         }
     }
 
@@ -315,7 +328,7 @@ impl World {
         let caps = self.beds.caps();
         let rock = each(self.z.len(), |c| {
             if let Some(rock) = self.beds.top[c].rock {
-                return rock;
+                return geology::young(self.geology.kind[c], rock);
             }
             let bed = self.z[c] - self.level - self.stock[c];
             self.layers
@@ -332,8 +345,7 @@ impl World {
         self.rock = rock;
         let now = |c: usize| rock::physical(self.rock[c], self.weathered[c]);
         update(&mut self.erodibility, |c, v| {
-            *v =
-                (0.65 * now(c).0 + 0.35 * self.background[c].0) * (1.0 - FIRM * self.tables.part[c])
+            *v = rock::ease(now(c).0, self.background[c].0) * (1.0 - FIRM * self.tables.part[c])
         });
         update(&mut self.perm, |c, v| {
             *v = 0.65 * now(c).1 + 0.35 * self.background[c].1
@@ -792,20 +804,24 @@ impl World {
         self.waves = waves(&grid, &z, sea);
         let beside = grid.around(&each(n, |c| if sea[c] { 1.0 } else { 0.0 }));
         let shore = |c: usize| !sea[c] && beside[c] > 0.0;
-        let bay = bays(&grid, sea);
+        let around = embrace(&grid, sea);
+
         let coral = reefs::guard(self.seed, &grid, shore, &self.temp);
         let worn = each(n, |c| {
             if !shore(c) {
                 return 0.0;
             }
             // The shore moves back by as many metres on every grid.
-            let depth = 7.0 * grid.detail() as f64;
-            let force = self.waves[c] * shelter(bay[c] as f64, coral[c] as f64);
-            (force * self.erodibility[c] * depth).min((z[c] + 0.2).max(0.0))
+            let depth = 14.0 * grid.detail() as f64;
+            // Mangroves hold the warm shores that have no coral.
+            let held = (coral[c] as f64).max(0.6 * reefs::warmth(self.temp[c]));
+            let force = self.waves[c] * exposure(around[c], held);
+            (force * rock::surf(self.erodibility[c]) * depth).min((z[c] + 0.2).max(0.0))
         });
         let power = each(n, |c| {
             // Against a river of 0.4 m of runoff a year.
-            let hold = plants::hold(self.roots[c], flow.q[c] / YEAR);
+            let hold = plants::hold(self.roots[c], flow.q[c] / YEAR)
+                * geology::streams(self.geology.kind[c], flow.q[c] / YEAR);
             0.19 * (500.0 / grid.h) * (flow.q[c] / 400000.0).sqrt() * self.erodibility[c] * hold
         });
         let eroded = flow.incision(&grid, &z, &power, 60.0);
@@ -859,8 +875,28 @@ impl World {
         let [wide, small] =
             [(190, 13000.0), (191, 5000.0)].map(|(key, w)| grid.noise(self.seed, key, w));
         let plain = each(n, |c| (1.1 + 1.3 * wide[c] + 0.7 * small[c]).max(0.25));
+        let warm = each(n, |c| reefs::warmth(self.temp[c]));
+        let force = each(n, |c| self.waves[c] * (1.0 - 0.5 * warm[c]));
+        let steep = each(n, |c| warm[c] < 0.5 && geology::steep(self.geology.kind[c]));
+        // Land grows from the sea in calm water and in bays. On an open coast the
+        // waves carry the sand off, down to where they no longer stir it. Drowned
+        // valleys stay open between hard rocks.
+        let top = each(n, |c| {
+            let open = ramp((force[c] - 0.12) / 0.2) * (1.0 - bay(around[c]));
+            if steep[c] {
+                -12.0 - 14.0 * open
+            } else if open < 0.35 {
+                plain[c]
+            } else {
+                -14.0 * open
+            }
+        });
         let shelf = Shelf {
             plain: &plain,
+            force: &force,
+            flow: &each(n, |c| flow.q[c] / YEAR),
+            top: &top,
+            steep: &steep,
             rock: &rock,
             sea,
             open: &open,

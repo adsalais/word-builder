@@ -179,6 +179,24 @@ fn coarsen(fine: Draft, from: &Grid, to: &Grid) -> Draft {
     }
 }
 
+/// Where the two old collisions folded the ground, from 0 to 1, and the way across
+/// the folds of the first.
+pub fn old_belts(seed: u64, grid: &Grid) -> (Vec<f64>, Vec<f64>) {
+    let first = PI * Random::new(&[seed, 124]).unit();
+    let (east, north) = (first.cos(), first.sin());
+    let g = |key, spacing| grid.noise(seed, key, spacing);
+    let places = [g(129, 170000.0), g(135, 170000.0)];
+    let bends = [g(1401, 190000.0), g(1402, 62000.0), g(1403, 21000.0)];
+    let belts = each(grid.cells(), |c| {
+        ramp(0.3 + 1.5 * places[0][c].max(places[1][c]))
+    });
+    let across = each(grid.cells(), |c| {
+        let (x, y) = grid.place(c);
+        x * east + y * north + 42000.0 * bends[0][c] + 24000.0 * bends[1][c] + 6500.0 * bends[2][c]
+    });
+    (belts, across)
+}
+
 /// Relief much older than the run: folds worn down to broken ridges, and
 /// scattered hills elsewhere. Quiet interiors far from today's plate boundaries
 /// have no other.

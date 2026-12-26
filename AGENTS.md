@@ -19,6 +19,11 @@ Diverse and surprising landscapes matter more than physical accuracy.
   `wonders.rs` names the natural wonders and places the lagoon dunes.
     `towers.rs` places the wonders made of towers of rock, and the common hills of
   limestone.
+    `geology.rs` shares the land between six kinds of country, each with its own
+  rocks. `rock.rs` holds the rocks and how they resist.
+    `landforms.rs` gives each kind of country the relief it had before the first
+  epoch, then its domes and small lakes on the fine relief.
+  `coast.rs` builds land at the mouths of rivers and cuts the sea cliffs.
   `plants.rs` tells how plants hold the ground during the epochs.
     `beaches.rs` lays sand at the bottom of bays and behind reefs.
   `reefs.rs` raises old volcanoes in the open sea, then grows the coral reefs on
@@ -92,11 +97,31 @@ the soil on steeper slopes, bare dry ground is cut into gullies. At a cover of o
 half they change nothing. The fine relief must not draw them. `plants` is their
 cover, from 0 to 1.
 
-Coral grows on the seaward edge of shallows under 45 m, where the sea is warmer
-than about 21 °C and no river brings mud. A chain of five volcanoes crosses a warm
-open sea: one still active, one behind a barrier reef, three sunk to atolls. A
-narrow sea holds fewer. The layer `atolls` lists all rings of reef: east, north and
-area in km2. The simulation holds their volcanoes, only the fine relief their reefs.
+The layer `country` gives the kind of country: 0 old shield (granite, gneiss), 1
+folded belt, 2 limestone and chalk platform, 3 sandstone basin, 4 volcanic, 5 soft
+lowland. Every world has all six. `strata` is how far their beds are bent up or
+down, in metres. Rocks differ much more against waves than against rivers, so
+coasts take their shape from them while mountains stay high.
+
+100,000 years are too short for rocks alone to make different landscapes, so each
+country starts with the relief its beds would already have: ridges on the hard beds of
+the folds, steps in sandstone and lava, cones of old volcanoes, level limestone, wide
+lowlands. The epochs carve it. Small streams hardly cut limestone and granite, and
+slopes of granite and marl lose their edges. On the fine relief, warm shields carry
+domes of bare granite, cold ones lakes of 2 to 14 km2. Mud fills ponds under 0.4 km2.
+
+Waves turn towards the capes and spare the bays. Mangroves and corals weaken them,
+so warm coasts are flatter. A river only gains land from the sea above 4 m3/s, or 15
+on the steep coasts of the shields, folds and volcanoes, and more where the sea is
+rough. The fine relief ends with the sea cliffs: where hills stand behind an exposed
+shore, the waves cut their foot back. Plains have none.
+
+Coral only lives in the southern quarter of the map. It grows on the seaward edge of
+shallows under 45 m, where the sea is warmer than about 21 °C and no river brings
+mud. A chain of five volcanoes crosses a warm open sea: one still active, one behind
+a barrier reef, three sunk to atolls. A narrow sea holds fewer. The layer `atolls`
+lists all rings of reef: east, north and area in km2. The simulation holds their
+volcanoes, only the fine relief their reefs.
 
 Sand beaches lie at the bottom of bays that some waves reach, and here and there
 behind reefs. Headlands, muddy mouths and frozen shores have none: about a tenth of

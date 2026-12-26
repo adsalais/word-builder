@@ -1,7 +1,7 @@
 //! Kinds of rock, and the layers they form under the map. Metres.
 
 use crate::random::draw;
-use crate::tables;
+use crate::{geology, tables};
 use std::f64::consts::PI;
 
 pub struct Kind {
@@ -54,9 +54,14 @@ pub const CONGLOMERATE: u8 = 19;
 pub const SAND: u8 = 20;
 pub const QUARTZITE: u8 = 21;
 pub const CHALK: u8 = 22;
+/// Between clay and limestone.
+pub const MARL: u8 = 23;
+/// Pale lava, thick and hard.
+pub const RHYOLITE: u8 = 24;
+pub const MARBLE: u8 = 25;
 
 /// Append only. The index is stored in the atlas.
-pub const KINDS: [Kind; 23] = [
+pub const KINDS: [Kind; 26] = [
     kind("granite", 0.90, 0.09, 0.67, 0.32),
     kind("basalt", 0.86, 0.18, 0.54, 0.42),
     kind("andesite", 0.76, 0.14, 0.73, 0.47),
@@ -80,6 +85,9 @@ pub const KINDS: [Kind; 23] = [
     kind("wind-blown sand", 0.06, 0.70, 0.30, 0.20),
     kind("quartzite", 0.95, 0.12, 0.35, 0.12),
     kind("chalk", 0.42, 0.55, 0.80, 0.95),
+    kind("marl", 0.24, 0.08, 0.86, 0.62),
+    kind("rhyolite", 0.83, 0.12, 0.58, 0.27),
+    kind("marble", 0.72, 0.16, 0.52, 0.80),
 ];
 
 /// Ease of wearing, and permeability, of a rock weathered from 0 to 1.
@@ -90,6 +98,17 @@ pub fn physical(rock: u8, weathered: f64) -> (f64, f64) {
         (1.7 - 1.5 * strength).clamp(0.2, 1.7),
         (kind.permeability + 0.13 * weathered).clamp(0.0, 0.8),
     )
+}
+
+/// Ease of wearing of the ground: mostly its rock, and the cracks of the `region`.
+pub fn ease(rock: f64, region: f64) -> f64 {
+    0.85 * rock + 0.15 * region
+}
+
+/// What waves make of it. They pick out soft rock far more than rivers do: from
+/// granite to marl, more than ten times faster.
+pub fn surf(ease: f64) -> f64 {
+    1.15 * ease.powf(2.2)
 }
 
 /// What the layers under one place depend on.
@@ -107,9 +126,12 @@ pub struct Column {
     pub level: f64,
     /// Style of a tableland, and the top of its beds.
     pub table: Option<(u8, f64)>,
+    /// Kind of country, and how its beds are bent.
+    pub kind: u8,
+    pub warp: f64,
 }
 
-/// Folded and faulted sedimentary layers over a basement, cut by dykes.
+/// The beds of each country, broken by small faults and cut by dykes.
 pub struct Layers {
     dip: (f64, f64),
 }
@@ -126,8 +148,7 @@ impl Layers {
     pub fn at(&self, (x, y): (f64, f64), z: f64, column: &Column) -> u8 {
         let (c, s) = self.dip;
         let (u, v) = (x * c + y * s, y * c - x * s);
-        let before = column.before;
-        let folds = column.folds.abs();
+
         // Inclined feeder sheets cut older layers near volcanic centres.
         if column.cap > 35.0 && z > column.base - 1100.0 {
             let dip = 0.24 * (u / 1930.0).sin() + 0.16 * (v / 1510.0).cos();
@@ -151,35 +172,9 @@ impl Layers {
             / 1820.0)
             .floor();
         let wave = (u / 820.0 + 1.4 * (v / 1650.0).sin()).sin();
-        let basin = ((900.0 - before) / 1100.0).clamp(0.0, 1.0);
-        let roof = column.datum - 0.28 * column.folds
-            + 85.0 * wave
-            + 39.0 * (1.7 * fault).sin()
-            + 46.0 * ((u - v) / 2860.0).sin();
-        // Each contact is measured down from the one above.
-        let depth = roof - z;
-        let first = 45.0 + 24.0 * (v / 1270.0).sin() + 35.0 * basin;
-        let second = first + 87.0 + 45.0 * ((u + v) / 1950.0).sin() + 35.0 * basin;
-        let third = second + 48.0 + 28.0 * (u / 730.0).sin();
-        let bottom = third + 100.0 + 65.0 * basin + 45.0 * (v / 870.0).sin();
-        if depth < first {
-            match before {
-                b if b < 230.0 => LIMESTONE,
-                b if b < 460.0 => DOLOMITE,
-                _ => SANDSTONE,
-            }
-        } else if depth < second {
-            if folds > 175.0 { SCHIST } else { SLATE }
-        } else if depth < third {
-            LIMESTONE
-        } else if depth < bottom {
-            SANDSTONE
-        } else if before < -500.0 {
-            BASALT
-        } else if folds > 220.0 {
-            GNEISS
-        } else {
-            GRANITE
-        }
+        let bent = 0.28 * column.folds + 14.0 * wave + 16.0 * (1.7 * fault).sin();
+        let root = column.folds.abs() > 200.0 || column.before > 1050.0;
+        let depth = column.datum - column.before - bent - z;
+        geology::rock(column.kind, depth, column.warp, root)
     }
 }
