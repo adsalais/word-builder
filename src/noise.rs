@@ -1,5 +1,6 @@
 //! Smooth random fields in world coordinates, the same at every grid spacing.
 
+use crate::grid::each;
 use crate::random::Random;
 use std::f64::consts::PI;
 
@@ -16,12 +17,10 @@ impl Noise {
         let mut random = Random::new(&[seed, 998, key]);
         // Each lattice is turned, or several fields would share their axes.
         let angle = random.unit() * PI;
-        let slopes = (0..SIDE * SIDE)
-            .map(|_| {
-                let phi = random.uniform(0.0, 2.0 * PI);
-                (phi.cos(), phi.sin())
-            })
+        let turns: Vec<f64> = (0..SIDE * SIDE)
+            .map(|_| random.uniform(0.0, 2.0 * PI))
             .collect();
+        let slopes = each(turns.len(), |k| (turns[k].cos(), turns[k].sin()));
         Noise {
             spacing,
             turn: (angle.cos(), angle.sin()),

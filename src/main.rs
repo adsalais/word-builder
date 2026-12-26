@@ -49,7 +49,39 @@ fn parse() -> Option<Args> {
     Some(args)
 }
 
+/// Keep the memory of large arrays for the next ones. Each step makes some and drops
+/// them, and giving them back to the system every time took a tenth of a run.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn keep_memory() {
+    unsafe extern "C" {
+        fn mallopt(what: i32, value: i32) -> i32;
+    }
+    const TRIM_THRESHOLD: i32 = -1;
+    const MMAP_MAX: i32 = -4;
+    // SAFETY: both only change settings of the allocator, before any thread starts.
+    unsafe {
+        mallopt(MMAP_MAX, 0);
+        mallopt(TRIM_THRESHOLD, -1);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn keep_memory() {}
+
+/// More threads than this wait for the memory, and only heat the machine.
+/// `RAYON_NUM_THREADS` asks for another number.
+fn limit_threads() {
+    const MOST: usize = 8;
+    let free = std::thread::available_parallelism().map_or(1, |n| n.get());
+    if std::env::var_os("RAYON_NUM_THREADS").is_none() {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(free.min(MOST));
+        pool.build_global().expect("no thread runs yet");
+    }
+}
+
 fn main() {
+    keep_memory();
+    limit_threads();
     let Some(Args {
         settings,
         epochs,

@@ -7,7 +7,7 @@ use crate::beaches::smooth;
 use crate::continent::{Continent, MARGIN};
 use crate::flood::{basins, connected};
 
-use crate::grid::{AROUND, Grid, each, ramp, update};
+use crate::grid::{Grid, each, ramp, update};
 use crate::life::Life;
 use crate::noise::Noise;
 use crate::relief::{Lens, Relief};
@@ -25,17 +25,39 @@ const LIGHT: f64 = 45.0;
 
 /// Way from each cell to the nearest of those in `from`.
 pub fn way(grid: &Grid, from: impl Fn(usize) -> bool + Sync + Send) -> Vec<f32> {
-    let n = grid.cells();
-    let mut far = each(n, |c| if from(c) { 0.0 } else { f32::INFINITY });
-    let relax = |far: &mut [f32], c: usize, sides: Range<usize>| {
-        for k in sides {
-            if let Some(other) = grid.near(c / grid.cols, c % grid.cols, AROUND[k]) {
-                far[c] = far[c].min(far[other] + grid.reach(k) as f32);
-            }
+    let n = grid.cols;
+    let mut far = each(grid.cells(), |c| if from(c) { 0.0 } else { f32::INFINITY });
+    let (corner, side) = (grid.reach(0) as f32, grid.reach(1) as f32);
+    // From the row that comes before, a whole row at a time, then along the row.
+    let across = |row: &mut [f32], before: &[f32]| {
+        for (v, near) in row.iter_mut().zip(before) {
+            *v = v.min(near + side);
+        }
+        for (v, near) in row[1..].iter_mut().zip(before) {
+            *v = v.min(near + corner);
+        }
+        for (v, near) in row.iter_mut().zip(&before[1..]) {
+            *v = v.min(near + corner);
         }
     };
-    (0..n).for_each(|c| relax(&mut far, c, 0..4));
-    (0..n).rev().for_each(|c| relax(&mut far, c, 4..8));
+    for i in 0..grid.rows {
+        let (before, rest) = far.split_at_mut(i * n);
+        let row = &mut rest[..n];
+        if i > 0 {
+            across(row, &before[(i - 1) * n..]);
+        }
+        (1..n).for_each(|j| row[j] = row[j].min(row[j - 1] + side));
+    }
+    for i in (0..grid.rows).rev() {
+        let (first, after) = far.split_at_mut((i + 1) * n);
+        let row = &mut first[i * n..];
+        if i + 1 < grid.rows {
+            across(row, &after[..n]);
+        }
+        (0..n - 1)
+            .rev()
+            .for_each(|j| row[j] = row[j].min(row[j + 1] + side));
+    }
     far
 }
 

@@ -258,14 +258,15 @@ impl Relief {
         let cut = fjords::carve(&grid, &mut z, &waters.troughs, shift, &place);
         update(&mut stock, |c, v| *v = (*v - cut[c]).max(0.0));
         drop(cut);
+        // Cell of the simulation around each fine cell.
+        let near = each(n, |c| lens.cell(lens.at(c)) as u32);
         let hollow = each(n, |c| {
-            let k = lens.cell(lens.at(c));
+            let k = near[c] as usize;
             hollow[k] || from.sides(k).any(|(_, k)| hollow[k])
         });
-        let runoff = each(n, |c| world.runoff[lens.cell(lens.at(c))]);
         level_hollows(&grid, &hollow, &mut z, &mut stock, &bed);
         let area = {
-            let flow = run_off(world, &lens, &waters.climate, &z, &runoff);
+            let flow = run_off(world, &lens, &waters.climate, &z, &near);
             each(n, |c| flow.area[c] as f32)
         };
         let tables = &world.tables;
@@ -346,15 +347,17 @@ impl Relief {
                 ease = ground.ease(&ground.rock(&z, &stock, &first, &raised));
             }
             let before = z.clone();
-            let flow = run_off(world, &lens, &waters.climate, &z, &runoff);
+            let flow = run_off(world, &lens, &waters.climate, &z, &near);
             let cut = each(n, |c| {
-                let kind = world.geology.kind[lens.cell(lens.at(c))];
+                let kind = world.geology.kind[near[c] as usize];
                 let flow = flow.q[c] / YEAR;
                 ease[c]
                     * geology::streams(kind, flow).max(bad[c] as f64)
                     * niches::gully(bad[c] as f64, flow)
             });
             wear(&grid, &mut z, &mut stock, &flow, &cut, &bed, &hollow);
+            // Memory peaks here: nothing stays longer than it is used.
+            drop((flow, cut));
             landforms::round(&grid, &mut z, &mut stock, &soft);
             // The plants have already shaped the land of the simulation.
             gravity(
@@ -365,7 +368,8 @@ impl Relief {
                 &wet,
                 0.0,
                 &slopes,
-                &|_| 0.5,
+                |_| 0.5,
+                &mut [],
             );
             // The crust rises as it gets lighter, and regions keep their height.
             let wide = grid.coarser(region);
@@ -388,18 +392,19 @@ impl Relief {
                 }
             });
         }
+        drop((ease, wet, soft));
         level_hollows(&grid, &hollow, &mut z, &mut stock, &bed);
         // Rain sinks into the rock of the towers. It hardly wears them, so they come
         // after the erosion.
         {
             let area = {
-                let flow = run_off(world, &lens, &waters.climate, &z, &runoff);
+                let flow = run_off(world, &lens, &waters.climate, &z, &near);
                 each(n, |c| flow.area[c] as f32)
             };
             let tall = towers.raise(seed, from, &lens, &grid, &z, &area);
-            let mut near = vec![false; n];
+            let mut tower = vec![false; n];
             for &(c, _) in &tall {
-                near[c as usize] = true;
+                tower[c as usize] = true;
             }
             stand(&mut z, &mut stock, &mut first, tall);
             level_hollows(&grid, &hollow, &mut z, &mut stock, &bed);
@@ -412,7 +417,7 @@ impl Relief {
                 landforms::Spot { shield, lat }
             };
             // Small streams may move aside.
-            let free = |c: usize| !hollow[c] && !bed[c].is_finite() && !near[c] && area[c] < 4.0e7;
+            let free = |c: usize| !hollow[c] && !bed[c].is_finite() && !tower[c] && area[c] < 4.0e7;
             let hill = niches::remnants(seed);
             let hills = (0..n).filter(|&c| bad[c] > 0.0 && free(c));
             let hills = hills.map(|c| {
@@ -448,7 +453,7 @@ impl Relief {
         // Mud fills the ponds, or dry basins would be speckled with them. The second
         // time, those that the first left in the deepest spots.
         for _ in 0..2 {
-            let routes = run_off(world, &lens, &waters.climate, &z, &runoff).routes;
+            let routes = run_off(world, &lens, &waters.climate, &z, &near).routes;
             for pond in basins(&grid, &routes.lake) {
                 if pond.len() as f64 * grid.h * grid.h < POND {
                     for c in pond {
@@ -458,14 +463,14 @@ impl Relief {
                 }
             }
         }
-        let flow = run_off(world, &lens, &waters.climate, &z, &runoff);
+        let flow = run_off(world, &lens, &waters.climate, &z, &near);
         for (c, height) in shores::deltas(&grid, &z, &flow) {
             stock[c] += (height - z[c]).max(0.0);
             z[c] = height;
         }
         drop(flow);
         let rock = ground.rock(&z, &stock, &first, &raised);
-        let flow = run_off(world, &lens, &waters.climate, &z, &runoff);
+        let flow = run_off(world, &lens, &waters.climate, &z, &near);
         let falls = falls(&grid, &z, &flow);
         let Routes { sea, depth, .. } = flow.routes;
         let mut ice = fjords::cover(&grid, &z, &sea, &waters.glaciers, shift, &place);
@@ -666,10 +671,10 @@ fn run_off(
     lens: &Lens,
     sky: &crate::rain::Climate,
     z: &[f64],
-    runoff: &[f64],
+    near: &[u32],
 ) -> Flow {
-    let loss = |c: usize| world.lake_loss(lens.cell(lens.at(c)), z[c], sky);
-    Flow::balanced(&lens.grid, z, runoff, loss)
+    let loss = |c: usize| world.lake_loss(near[c] as usize, z[c], sky);
+    Flow::fed(&lens.grid, z, |c| world.runoff[near[c] as usize], loss)
 }
 
 /// Rivers and gullies cut the ground, and lay down what they carry where they
@@ -690,6 +695,7 @@ fn wear(
         EPOCHS * 0.19 * (500.0 / grid.h) * (flow.q[c] / 400000.0).sqrt() * ease[c]
     });
     let mut eroded = flow.incision(grid, z, &power, 60.0);
+    drop(power);
     // Big rivers already have their level.
     update(&mut eroded, |c, v| {
         if bed[c].is_finite() {

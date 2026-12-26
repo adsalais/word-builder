@@ -232,11 +232,11 @@ impl Grid {
 
     /// Cells where something is, and their neighbours, in order.
     pub fn touched(&self, is: impl Fn(usize) -> bool + Sync) -> Vec<usize> {
-        let there = self.each(|i, j| is(i * self.cols + j));
-        (0..self.rows)
+        // Most of the map holds nothing: only look around what is there.
+        self.spans(&is, 1)
             .into_par_iter()
-            .flat_map_iter(|i| i * self.cols..(i + 1) * self.cols)
-            .filter(|&c| there[c] || self.sides(c).any(|(_, n)| there[n]))
+            .flat_map_iter(|runs| runs.into_iter().flatten())
+            .filter(|&c| is(c) || self.sides(c).any(|(_, n)| is(n)))
             .collect()
     }
 

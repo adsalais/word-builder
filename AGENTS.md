@@ -54,10 +54,14 @@ started at once filled it, and the system killed the session.
 - Measured for one Python world: 1.6 GB to create at 4 km, 1.3 GB and 8.5
   minutes for a whole run at 2 km. Measure a finer grid alone
   (`/usr/bin/time -v`) before relying on it.
-- Whole runs in Rust: 5.0 GB and 120 seconds with the relief at 250 m, 1.9 GB
-  and 50 seconds without it (`--fine 0`), 0.6 GB and 18 seconds without it at
-  2 km. Memory traffic is the limit, not arithmetic: 4 threads are as fast as
-  16. Fewer passes over the grid help more than faster formulas.
+- Whole runs in Rust: 5.0 GB and 88 seconds with the relief at 250 m, 2.6 GB
+  and 45 seconds without it (`--fine 0`), 0.8 GB and 16 seconds without it at
+  2 km. Memory traffic is the limit, not arithmetic: 8 threads are as fast as
+  16, so `main.rs` starts no more. Fewer passes over the grid help more than
+  faster formulas.
+- `main.rs` keeps freed memory for the next arrays, as asking the system for it
+  again took a tenth of the time. Drop large arrays of the fine relief as soon as
+  they are no longer used: one of them takes 160 MB.
 - Try an idea on the coarsest grid that shows it (`--cells 128` or `256`).
 
 ## Building a world
@@ -213,6 +217,11 @@ symbols go in a build of their own:
 `perf` needs `kernel.perf_event_paranoid` at 2 or lower to record our own
 programs. If `cat /proc/sys/kernel/perf_event_paranoid` shows more, ask the
 user to change it. Do not change it yourself, nor work around it.
+
+A faster version must give the same world, byte for byte: keep an atlas from
+before, and compare all layers. Sums and ties depend on the order of the cells, so
+a loop that is made parallel must keep that order. Fat link-time optimisation was
+tried: it saves less than a second a world and costs 34 more for each build.
 
 ## Commits
 
