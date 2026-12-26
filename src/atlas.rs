@@ -4,6 +4,7 @@ use crate::beds::Export;
 use crate::biomes::{Place, oases, shore};
 use crate::flood::basins;
 use crate::grid::{Grid, each};
+use crate::life::{Life, Sky, Traits};
 use crate::relief::Relief;
 use crate::rivers::{Routes, section};
 use crate::rock;
@@ -40,6 +41,7 @@ pub struct Atlas {
     /// The map without its padding.
     pub grid: Grid,
     pub layers: Vec<Layer>,
+    pub life: Life,
 }
 
 struct Builder<'a> {
@@ -130,6 +132,7 @@ impl Atlas {
         let stage = each(n, |c| {
             (world.ground[c] / capacity(world.perm[c])).clamp(0.0, 1.0)
         });
+        let ice = each(n, |c| world.ice.depth[c].max(waters.tongues[c]));
         let slope = g.gradient(&z);
         let beach = shore(g, &routes.sea);
         let blend = [
@@ -143,6 +146,21 @@ impl Atlas {
         let reach: Vec<(isize, isize)> = (-wide..=wide)
             .flat_map(|y| (-wide..=wide).map(move |x| (y, x)))
             .collect();
+        let blend = each(n, |c| 0.28 * blend[0][c] + 0.16 * blend[1][c]);
+        let sky = each(n, |c| Sky {
+            temp: world.temp[c],
+            lat: world.lat[c],
+            rain: [rain[0][c], rain[1][c]],
+            stage: stage[c],
+            slope: slope[c].0.hypot(slope[c].1),
+            lakeside: air.near[c],
+            blend: blend[c],
+        });
+        let traits = each(n, |c| Traits {
+            shore: beach[c],
+            salt: salt[c],
+            swamp: swamps[c],
+        });
         let biome = g.each(|i, j| {
             let c = i * g.cols + j;
             let sides = reach.iter().filter(|(y, x)| y.abs() + x.abs() <= wide);
@@ -152,7 +170,8 @@ impl Atlas {
                 sea: routes.sea[c],
                 lake: pool[c],
                 shore: beach[c],
-                ice: world.ice.depth[c],
+                ice: ice[c],
+                glacier: waters.tongues[c] > 20.0 && waters.tongues[c] > world.ice.depth[c],
                 temp: ground[c],
                 rain: [rain[0][c], rain[1][c]],
                 lat: world.lat[c],
@@ -165,7 +184,7 @@ impl Atlas {
                     .fold(0.0, f64::max),
                 swamp: swamps[c],
                 lakeside: air.near[c],
-                blend: 0.28 * blend[0][c] + 0.16 * blend[1][c],
+                blend: blend[c],
             }
             .biome()
         });
@@ -242,7 +261,7 @@ impl Atlas {
             ("exposure", &world.waves),
             ("sediment", &sediment),
             ("lava", &world.lava),
-            ("ice", &world.ice.depth),
+            ("ice", &ice),
             ("ice_peak", &world.ice.peak),
             ("glacial_cut", &world.ice.wear),
             ("river_cut", &world.river_cut),
@@ -288,6 +307,13 @@ impl Atlas {
             vec![tables.len(), 4],
             Values::F64(rows.collect()),
         );
+        // Centre and radius of each highland coast.
+        let coasts = &world.fjords.list;
+        out.put(
+            "fjords",
+            vec![coasts.len(), 3],
+            Values::F64(coasts.concat()),
+        );
         let history: Vec<f64> = world
             .history
             .iter()
@@ -330,11 +356,18 @@ impl Atlas {
         Atlas {
             grid,
             layers: out.layers,
+            life: Life {
+                seed: world.seed,
+                grid: *g,
+                sky,
+                traits,
+                oases: springs,
+            },
         }
     }
 
-    /// Add the fine relief, without its padding.
-    pub fn refine(&mut self, relief: Relief) {
+    /// Add the fine relief and its biomes, without their padding.
+    pub fn refine(&mut self, relief: Relief, biome: &[u8]) {
         let g = relief.grid;
         let shape = vec![g.rows - 2 * g.pad, g.cols - 2 * g.pad];
         let mut put = |name, shape: &[usize], values| {
@@ -352,6 +385,7 @@ impl Atlas {
         put("fine_z", &shape, metres(relief.z));
         put("fine_sediment", &shape, metres(relief.sediment));
         put("fine_water", &shape, metres(relief.water));
+        put("fine_ice", &shape, metres(relief.ice));
         // Trickles are left out. The rest keeps three digits.
         let flow = g.core().map(|c| match relief.flow[c] {
             v if v < 0.05 => 0.0,
@@ -363,6 +397,8 @@ impl Atlas {
         put("fine_flow", &shape, Values::F32(flow.collect()));
         let rock = g.core().map(|c| relief.rock[c]).collect();
         put("fine_rock", &shape, Values::U8(rock));
+        let biome = g.core().map(|c| biome[c]).collect();
+        put("fine_biome", &shape, Values::U8(biome));
         let sea = g.core().map(|c| relief.sea[c]).collect();
         put("fine_sea", &shape, Values::Bool(sea));
         put("fine_spacing", &[], Values::I32(vec![g.h as i32]));

@@ -2,6 +2,7 @@
 //! metres.
 
 use crate::grid::{Grid, each};
+use crate::zones;
 use rayon::prelude::*;
 
 /// Years in one step.
@@ -35,6 +36,16 @@ struct Leaving {
     drops: f64,
 }
 
+/// Snow that falls and ice that can melt in a year, in metres of water. `runoff`
+/// is the water that may fall as snow, `temp` is at sea level.
+pub fn balance(runoff: f64, temp: f64, z: f64) -> (f64, f64) {
+    let temp = temp - zones::LAPSE * z.max(0.0);
+    (
+        runoff * ((1.0 - temp) / 3.0).clamp(0.0, 1.0),
+        0.65 * temp.max(0.0),
+    )
+}
+
 impl Ice {
     pub fn new(cells: usize) -> Self {
         let zero = || vec![0.0; cells];
@@ -62,10 +73,10 @@ impl Ice {
             if !dry[c] {
                 return (0.0, 0.0);
             }
-            let temp = temp[c] - 0.0065 * z[c].max(0.0);
-            let snow = runoff[c] * WINDOW * ((1.0 - temp) / 3.0).clamp(0.0, 1.0);
+            let (snow, melt) = balance(runoff[c], temp[c], z[c]);
+            let snow = WINDOW * snow;
             let ice = self.depth[c] + snow;
-            let melt = ice.min(0.65 * WINDOW * temp.max(0.0));
+            let melt = ice.min(WINDOW * melt);
             (ice - melt, melt - snow)
         });
         // Most of the map has no ice.

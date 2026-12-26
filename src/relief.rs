@@ -1,6 +1,7 @@
 //! Valleys and slopes that the simulation is too coarse to hold, carved over
 //! the whole map once its history is over. Heights in metres above the sea.
 
+use crate::fjords;
 use crate::flood::basins;
 use crate::grid::{Grid, add, each, update};
 use crate::noise::Noise;
@@ -31,18 +32,31 @@ pub struct Relief {
     pub sea: Vec<bool>,
     /// Depth of the lakes.
     pub water: Vec<f64>,
+    /// Depth of the ice over the ground.
+    pub ice: Vec<f64>,
+    /// Whether that ice flows down a valley.
+    pub glacier: Vec<bool>,
+
     /// Water running through each cell, in m3/s.
     pub flow: Vec<f64>,
 }
 
 /// Where each fine cell reads the simulation.
-struct Lens<'a> {
+pub(crate) struct Lens<'a> {
     from: &'a Grid,
     grid: Grid,
     shift: [Noise; 2],
 }
 
-impl Lens<'_> {
+impl<'a> Lens<'a> {
+    pub(crate) fn new(from: &'a Grid, grid: Grid, seed: u64) -> Self {
+        Lens {
+            from,
+            grid,
+            shift: [170, 171].map(|key| Noise::new(seed, key, 3300.0)),
+        }
+    }
+
     fn moved(&self, x: f64, y: f64) -> (f64, f64) {
         let reach = SHIFT * self.from.h;
         (
@@ -52,7 +66,7 @@ impl Lens<'_> {
     }
 
     /// Place in the simulation, in its cells from the corner.
-    fn at(&self, c: usize) -> (f64, f64) {
+    pub(crate) fn at(&self, c: usize) -> (f64, f64) {
         let (x, y) = self.grid.place(c);
         let (x, y) = self.moved(x, y);
         let pad = self.from.pad as f64;
@@ -60,7 +74,7 @@ impl Lens<'_> {
     }
 
     /// Cell of the simulation around that place.
-    fn cell(&self, (x, y): (f64, f64)) -> usize {
+    pub(crate) fn cell(&self, (x, y): (f64, f64)) -> usize {
         let (i, j) = (y.max(0.0) as usize, x.max(0.0) as usize);
         i.min(self.from.rows - 1) * self.from.cols + j.min(self.from.cols - 1)
     }
@@ -171,11 +185,7 @@ impl Relief {
         let grid = from.finer(times);
         let n = grid.cells();
         let seed = world.seed;
-        let lens = Lens {
-            from,
-            grid,
-            shift: [170, 171].map(|key| Noise::new(seed, key, 3300.0)),
-        };
+        let lens = Lens::new(from, grid, seed);
         let waters = world.waters();
         let still = &waters.flow.routes.lake;
         let above = &waters.z;
@@ -219,7 +229,18 @@ impl Relief {
         let mut z: Vec<f64> = start.iter().map(|v| v.0).collect();
         let mut stock: Vec<f64> = start.iter().map(|v| v.1).collect();
         drop(start);
-        let mut first = each(n, |c| (z[c] - stock[c]) as f32);
+        // Bedrock before the glaciers and the fine erosion.
+        let mut first = each(n, |c| {
+            (z[c] - stock[c] + from.between(|k| [waters.cut[k]], lens.at(c))[0]) as f32
+        });
+        let place = |c: usize| {
+            let (x, y) = grid.place(c);
+            lens.moved(x, y)
+        };
+        let shift = SHIFT * from.h;
+        let cut = fjords::carve(&grid, &mut z, &waters.troughs, shift, &place);
+        update(&mut stock, |c, v| *v = (*v - cut[c]).max(0.0));
+        drop(cut);
         let hollow = each(n, |c| {
             let k = lens.cell(lens.at(c));
             hollow[k] || from.sides(k).any(|(_, k)| hollow[k])
@@ -325,6 +346,18 @@ impl Relief {
         let rock = ground.rock(&z, &stock, &first, &raised);
         let flow = run_off(world, &lens, &waters.climate, &z, &runoff);
         let Routes { sea, depth, .. } = flow.routes;
+        let mut ice = fjords::cover(&grid, &z, &sea, &waters.glaciers, shift, &place);
+        let tongue: Vec<f32> = each(n, |c| ice[c] as f32);
+        // Ice sheets are smooth on top, and fill the valleys under them.
+        let sheet = &world.ice.depth;
+        let top = each(from.cells(), |k| above[k] + sheet[k]);
+        update(&mut ice, |c, v| {
+            let at = lens.at(c);
+            let [depth] = from.between(|k| [sheet[k]], at);
+            if !sea[c] && depth > 1.0 {
+                *v = v.max((spline(from, &top, at) - z[c]).clamp(0.0, 1.8 * depth));
+            }
+        });
         Relief {
             flow: each(n, |c| if sea[c] { 0.0 } else { flow.q[c] / YEAR }),
             sea,
@@ -333,6 +366,8 @@ impl Relief {
             sediment: stock,
             rock,
             water: depth,
+            glacier: each(n, |c| tongue[c] > 0.0 && tongue[c] >= ice[c] as f32),
+            ice,
         }
     }
 }

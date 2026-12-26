@@ -9,6 +9,9 @@ Diverse and surprising landscapes matter more than physical accuracy.
   carves the final relief at 250 m, `atlas.rs` lists what is saved.
   `lakes.rs` balances what each lake receives with what it loses.
   `tables.rs` places the tablelands and moves their cliffs back.
+  `fjords.rs` raises highlands on cold coasts, then cuts the troughs of old
+  glaciers through them and lets the glaciers of today flow down.
+  `life.rs` finds the biomes of the fine relief.
   `shores.rs` gives lakes their deltas, swamps and damp air, once the epochs
   are over.
 - `worlds/`: atlases and pictures made by the Rust version, not in git.
@@ -35,7 +38,7 @@ started at once filled it, and the system killed the session.
 - Measured for one Python world: 1.6 GB to create at 4 km, 1.3 GB and 8.5
   minutes for a whole run at 2 km. Measure a finer grid alone
   (`/usr/bin/time -v`) before relying on it.
-- Whole runs in Rust: 4.9 GB and 110 seconds with the relief at 250 m, 1.9 GB
+- Whole runs in Rust: 5.0 GB and 120 seconds with the relief at 250 m, 1.9 GB
   and 50 seconds without it (`--fine 0`), 0.6 GB and 18 seconds without it at
   2 km. Memory traffic is the limit, not arithmetic: 4 threads are as fast as
   16. Fewer passes over the grid help more than faster formulas.
@@ -45,17 +48,23 @@ started at once filled it, and the system killed the session.
 
     cargo run --release -- --seed 42 --out worlds/world-42.npz
 
-It simulates cells of 1 km, then carves a relief of 250 m. It writes the atlas,
-a picture of the simulation (`.png`) and one of the relief (`.fine.png`).
+It simulates cells of 1 km, then carves a relief of 250 m. It writes the atlas
+and a picture (`.png`): the relief, the biomes and a legend of their colours,
+drawn from the 250 m map.
 `--spacing 2000` gives much the same world, faster. `--fine 0` leaves out the
 relief, `--fine 1000` tries it on wide cells.
 
 The layers `fine_*` hold the relief: height, rock, sediment, lake depth, river
-flow. The others describe the same world at 1 km. Rivers have the same course
-in both, within one cell. Mesas and canyons only exist in the fine relief: at
-1 km their province is a plain, up to 300 m lower than their tops. The layer
-`tablelands` lists the provinces: east, north and radius in metres, and style
-(0 buttes, 1 stepped canyons, 2 towers).
+flow, ice and biome. The others describe the same world at 1 km. Rivers have the
+same course in both, within one cell. Mesas and canyons only exist in the fine
+relief: at 1 km their province is a plain, up to 300 m lower than their tops.
+The layer `tablelands` lists the provinces: east, north and radius in metres,
+and style (0 buttes, 1 stepped canyons, 2 towers).
+
+Fjords are sea on both maps. `ice` and `fine_ice` are the depth of ice over the
+ground, which `z` leaves out: add them to draw the surface. A glacier that ends
+in the sea stands on ground just above it. The layer `fjords` lists the highland
+coasts: east, north and radius in metres.
 
 The processes were tuned at 2 km. What moves by a number of cells or passes
 must scale with `Grid::detail`, or a finer grid weakens it.
