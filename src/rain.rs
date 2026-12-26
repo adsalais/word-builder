@@ -63,6 +63,7 @@ impl Wind {
         let mut vapour = vec![0.0; lanes];
         let mut cloud = vec![0.0; lanes];
         let mut last = vec![0.0; lanes];
+        let mut spare = vec![0.0; lanes];
         for step in 0..steps {
             if step % 2 == 1 {
                 // The air that leaves the side of the map is gone.
@@ -78,8 +79,8 @@ impl Wind {
             }
             // Eddies spread moisture sideways, or each lane would rain on its own.
             for _ in 0..mixing {
-                mix(&mut vapour);
-                mix(&mut cloud);
+                mix(&mut vapour, &mut spare);
+                mix(&mut cloud, &mut spare);
             }
             for lane in 0..lanes {
                 let c = grid.turned(self.turn, lane, step);
@@ -108,15 +109,14 @@ impl Wind {
     }
 }
 
-fn mix(v: &mut [f64]) {
-    let mut before = v[0];
-    for i in 0..v.len() - 1 {
-        let here = v[i];
-        v[i] += 0.25 * (v[i + 1] - here) - 0.25 * (here - before);
-        before = here;
-    }
+fn mix(v: &mut Vec<f64>, spare: &mut Vec<f64>) {
     let end = v.len() - 1;
-    v[end] -= 0.25 * (v[end] - before);
+    spare[0] = v[0] + 0.25 * (v[1] - v[0]);
+    for (out, v) in spare[1..].iter_mut().zip(v.windows(3)) {
+        *out = v[1] + (0.25 * (v[2] - v[1]) - 0.25 * (v[1] - v[0]));
+    }
+    spare[end] = v[end] - 0.25 * (v[end] - v[end - 1]);
+    std::mem::swap(v, spare);
 }
 
 /// `temp` is the mean at sea level, `stored` the depth of the lakes. `dryness`

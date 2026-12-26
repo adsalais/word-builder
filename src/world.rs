@@ -4,16 +4,17 @@ use crate::beds::{self, Beds};
 use crate::coast::{Shelf, waves};
 use crate::continent::{Continent, MARGIN};
 use crate::crust::{self, Flexure, Folding};
-use crate::flood::{basins, ocean};
+use crate::flood::{basins, flooded, ocean};
 use crate::fourier::blur;
 use crate::grid::{Grid, add, each, update};
 use crate::ice::{Ice, WINDOW};
 use crate::rain::{Climate, climate};
 use crate::rivers::{Flow, Routes};
 use crate::rock::{self, Column, Layers};
-use crate::slopes::{aquifer, capacity, gravity};
+use crate::slopes::{Slopes, aquifer, capacity, gravity};
 use crate::volcano::{Eruption, run};
 use crate::zones;
+use rayon::prelude::*;
 
 /// Years in one epoch.
 pub const DT: f64 = 2000.0;
@@ -71,9 +72,9 @@ pub struct World {
     pub grid: Grid,
     land: f64,
     continent: Continent,
-    layers: Layers,
+    pub(crate) layers: Layers,
     /// Ease of wearing and permeability before layers are known.
-    background: Vec<(f64, f64)>,
+    pub(crate) background: Vec<(f64, f64)>,
     folding: Folding,
     flexure: Flexure,
     vents: Vec<[f64; 2]>,
@@ -84,7 +85,7 @@ pub struct World {
     dryness: f64,
     /// Infiltration, and water running off, during the last epoch.
     infiltration: Vec<f64>,
-    runoff: Vec<f64>,
+    pub(crate) runoff: Vec<f64>,
 
     pub initial: Vec<f64>,
     /// Ground, sediment included. `level` is the height of the sea.
@@ -130,6 +131,10 @@ pub struct Waters {
     /// Depth of the lakes.
     pub stored: Vec<f64>,
     recharge: Vec<f64>,
+    /// Ground above the sea, and the mud that has levelled it. Only known at the
+    /// end of a world.
+    pub z: Vec<f64>,
+    pub silt: Vec<f64>,
 }
 
 impl World {
@@ -160,7 +165,7 @@ impl World {
             continent.mask[c] * ((root[c] + 120.0) / 1050.0).clamp(0.0, 1.0)
         });
         let normal: Vec<_> = continent.boundary.iter().map(|b| b.normal).collect();
-        let folding = Folding::new(&grid, &normal, &continent.rock, firm);
+        let folding = Folding::new(&grid, &normal, &continent.rock, &firm);
         let perm: Vec<f64> = grid
             .noise(seed, 140, 48000.0)
             .iter()
@@ -244,6 +249,20 @@ impl World {
         self.folds[c] + self.continent.old_folds[c]
     }
 
+    /// What the rock layers under a cell depend on. `cap` is as in `Beds::caps`.
+    pub(crate) fn column(&self, c: usize, cap: i16) -> Column {
+        let thick = (cap as f64).abs() * 0.25;
+        Column {
+            before: self.initial[c],
+            datum: self.initial[c] + self.uplift[c] - self.level,
+            folds: self.all_folds(c),
+            cap: thick,
+            hot: if cap < 0 { thick } else { 0.0 },
+            base: self.z[c] - self.level - self.stock[c] - thick,
+            level: self.level,
+        }
+    }
+
     /// Find which rock lies at the surface, and how it wears.
     fn expose(&mut self) {
         let caps = self.beds.caps();
@@ -252,17 +271,8 @@ impl World {
                 return rock;
             }
             let bed = self.z[c] - self.level - self.stock[c];
-            let cap = (caps[c] as f64).abs() * 0.25;
-            let column = Column {
-                before: self.initial[c],
-                datum: self.initial[c] + self.uplift[c] - self.level,
-                folds: self.all_folds(c),
-                cap,
-                hot: if caps[c] < 0 { cap } else { 0.0 },
-                base: bed - cap,
-                level: self.level,
-            };
-            self.layers.at(self.grid.place(c), bed, &column)
+            self.layers
+                .at(self.grid.place(c), bed, &self.column(c, caps[c]))
         });
         if !self.rock.is_empty() {
             let before = &self.rock;
@@ -331,17 +341,33 @@ impl World {
 
     /// Rock and soil that only transport can change.
     fn solids(&self) -> f64 {
-        let sum = |v: &[f64]| v.iter().sum::<f64>();
+        // Billions of metres in all: carry the rounding errors along.
+        let sum = |v: &[f64]| {
+            let (mut sum, mut lost) = (0.0f64, 0.0);
+            for &v in v {
+                let next = sum + v;
+                lost += if sum.abs() >= v.abs() {
+                    (sum - next) + v
+                } else {
+                    (v - next) + sum
+                };
+                sum = next;
+            }
+            sum + lost
+        };
         sum(&self.z) + sum(&self.ice.debris) - sum(&self.lava) - sum(&self.uplift)
     }
 
     /// Move the sea between glaciations slowly, to hold the share of land.
     fn drift(&mut self) {
-        let cells = self.grid.core().count() as f64;
+        let z = each(self.z.len(), |c| self.z[c] - self.datum);
+        let reached = flooded(&self.grid, &z, -DRIFT, DRIFT);
+        let mut heights: Vec<f64> = self.grid.core().map(|c| reached[c]).collect();
+        heights.par_sort_unstable_by(f64::total_cmp);
+        let cells = heights.len() as f64;
         let error = |shift: f64| {
-            let z = each(self.z.len(), |c| self.z[c] - self.datum - shift);
-            let sea = ocean(&self.grid, &z);
-            self.grid.core().filter(|&c| !sea[c]).count() as f64 / cells - self.land
+            let sea = heights.partition_point(|&v| v <= shift);
+            (heights.len() - sea) as f64 / cells - self.land
         };
         // The share jumps when the sea breaches a low plain, so test connected
         // flooding. The error decreases with the shift. Keep the best trial.
@@ -369,11 +395,9 @@ impl World {
     /// Plates push the crust up and fold it, and it sinks under its load.
     fn rise(&mut self, phase: usize) {
         let mut dz = self.continent.forcing(&self.grid, phase);
-        let plastic = self.folding.plastic.clone();
-        let folded = self.folding.advance(&dz, &self.z);
+        let (folded, sheared) = self.folding.advance(&dz, &self.z);
         add(&mut self.folds, &folded);
         add(&mut dz, &folded);
-        let sheared = each(dz.len(), |c| self.folding.plastic[c] - plastic[c]);
         self.beds.tilt(&self.grid, &dz, Some(&sheared));
         add(&mut self.uplift, &dz);
         add(&mut self.z, &dz);
@@ -534,6 +558,29 @@ impl World {
         add(liquid, &melt);
     }
 
+    /// What the air can take from open water beyond the local rain, in metres a
+    /// year.
+    fn thirst(&self, c: usize, z: f64, sky: &Climate) -> f64 {
+        let rain = sky.mean(c);
+        let warmth = zones::at_ground(self.temp[c], z, self.lat[c]);
+        (1.3 * zones::evaporation(rain, warmth).0 - rain).max(0.0)
+    }
+
+    /// What open water loses to the air and the ground, in metres a year.
+    pub(crate) fn lake_loss(&self, c: usize, z: f64, sky: &Climate) -> f64 {
+        self.thirst(c, z, sky) + self.infiltration[c]
+    }
+
+    /// How `q` m3 a year divide on reaching a lake: drying, seeping, and filling
+    /// it to `depth`. The rest flows on. `cell` is the area of water in m2.
+    fn losses(&self, c: usize, z: f64, sky: &Climate, q: f64, depth: f64, cell: f64) -> [f64; 3] {
+        let dried = q.min(self.thirst(c, z, sky) * cell);
+        // Then it seeps, fills the lake, and spills over.
+        let left = q - dried;
+        let seep = left.min(self.infiltration[c] * cell);
+        [dried, seep, (left - seep).min(depth * cell / DT)]
+    }
+
     /// Send the runoff of the epoch down the rivers and through the lakes.
     fn run_off(&self, z: &[f64], routes: Routes, sky: Climate) -> Waters {
         let cell = self.grid.h * self.grid.h;
@@ -543,16 +590,11 @@ impl World {
         let mut stored = vec![0.0; n];
         let mut recharge = vec![0.0; n];
         let keep = |c: usize, q: f64| {
-            // Open water loses what the air can take beyond the local rain.
-            let rain = sky.mean(c);
-            let warmth = zones::at_ground(self.temp[c], z[c], self.lat[c]);
-            let thirst = (1.3 * zones::evaporation(rain, warmth).0 - rain).max(0.0) * cell;
-            let dried = q.min(thirst);
-            // Then it seeps, fills the lake, and spills over.
-            let left = q - dried;
-            let seep = left.min(self.infiltration[c] * cell);
+            if !lake[c] {
+                return 0.0;
+            }
+            let [dried, seep, held] = self.losses(c, z[c], &sky, q, depth[c], cell);
             recharge[c] = seep * DT / cell;
-            let held = (left - seep).min(depth[c] * cell / DT);
             stored[c] = held * DT / cell;
             // The sum can exceed the inflow by a rounding error.
             q.min(dried + seep + held)
@@ -566,15 +608,28 @@ impl World {
             climate: sky,
             stored,
             recharge,
+            z: Vec::new(),
+            silt: Vec::new(),
         }
     }
 
-    /// The water of the last epoch over its final ground.
+    /// The rivers over the final ground, and the lakes they can fill. During the
+    /// epochs, every hollow is a lake that gathers sediment.
     pub fn waters(&self) -> Waters {
-        let z = self.above_sea();
-        let routes = Routes::new(&self.grid, &z);
-        let sky = self.climate(&z, &routes.sea);
-        self.run_off(&z, routes, sky)
+        let mut z = self.above_sea();
+        let silt = shallows(&self.grid, &z);
+        add(&mut z, &silt);
+        let sky = self.climate(&z, &ocean(&self.grid, &z));
+        let loss = |c: usize| self.lake_loss(c, z[c], &sky);
+        let flow = Flow::balanced(&self.grid, &z, &self.runoff, loss);
+        Waters {
+            stored: flow.routes.depth.clone(),
+            flow,
+            climate: sky,
+            recharge: Vec::new(),
+            z,
+            silt,
+        }
     }
 
     /// Rivers and waves wear the land and lay it down again. Returns the volume
@@ -596,26 +651,10 @@ impl World {
             (self.waves[c] * self.erodibility[c] * depth).min((z[c] + 0.2).max(0.0))
         });
         let power = each(n, |c| {
-            if lake[c] {
-                return 0.0;
-            }
             // Against a river of 0.4 m of runoff a year.
             0.19 * (500.0 / grid.h) * (flow.q[c] / 400000.0).sqrt() * self.erodibility[c]
         });
-        let mut eroded = flow.incision(&grid, &z, &power, 60.0);
-        // Overtopping spillways wear down even on flat outlet cells.
-        let mut exits: Vec<usize> = routes
-            .order
-            .iter()
-            .filter(|&&c| lake[c])
-            .map(|&c| flow.split[c].main)
-            .filter(|&c| routes.dry(c))
-            .collect();
-        exits.sort_unstable();
-        exits.dedup();
-        for c in exits {
-            eroded[c] += z[c].min(25.0).min(flow.q[c] / 4e6);
-        }
+        let eroded = flow.incision(&grid, &z, &power, 60.0);
         add(&mut self.river_cut, &eroded);
         add(&mut self.wave_cut, &worn);
         update(&mut self.stock, |c, v| {
@@ -635,13 +674,14 @@ impl World {
         let mut load = eroded.clone();
         let mut settled = vec![0.0; n];
         let mut passed = vec![0.0; n];
-        for &c in &routes.order {
+        for &c in &flow.order {
+            let c = c as usize;
             settled[c] = room[c].min(load[c]);
             passed[c] = load[c] - settled[c];
             let way = flow.split[c];
-            load[way.main] += passed[c] * (1.0 - way.share);
+            load[way.main as usize] += passed[c] * (1.0 - way.share);
             if way.share > 0.0 {
-                load[way.side] += passed[c] * way.share;
+                load[way.side as usize] += passed[c] * way.share;
             }
         }
         // Rivers mix what they carry with what they cut here.
@@ -661,7 +701,12 @@ impl World {
         let open = each(n, |c| {
             sea[c] && (self.continent.mask[c] == 0.0 || flow.q[c] > 50.0 * YEAR)
         });
+        // Banks and hollows, too low to notice, lead the rivers over new land.
+        let [wide, small] =
+            [(190, 13000.0), (191, 5000.0)].map(|(key, w)| grid.noise(self.seed, key, w));
+        let plain = each(n, |c| (1.1 + 1.3 * wide[c] + 0.7 * small[c]).max(0.25));
         let shelf = Shelf {
+            plain: &plain,
             rock: &rock,
             sea,
             open: &open,
@@ -689,10 +734,13 @@ impl World {
         export
     }
 
+    /// How soaked the ground is, from 0 to 1.
+    pub(crate) fn wetness(&self, c: usize, rain: f64) -> f64 {
+        (self.ground[c] / capacity(self.perm[c]) + 0.25 * rain).clamp(0.0, 1.0)
+    }
+
     fn slide(&mut self, sky: &Climate, kept: &mut [f64]) {
-        let wet = each(self.z.len(), |c| {
-            (self.ground[c] / capacity(self.perm[c]) + 0.25 * sky.mean(c)).clamp(0.0, 1.0)
-        });
+        let wet = each(self.z.len(), |c| self.wetness(c, sky.mean(c)));
         let before = self.stock.clone();
         let moved = gravity(
             &self.grid,
@@ -701,6 +749,10 @@ impl World {
             &self.erodibility,
             &wet,
             self.level,
+            &Slopes {
+                steep: 1.0,
+                creep: self.grid.detail().pow(2) as f64,
+            },
         );
         update(kept, |c, v| {
             *v = v.min(before[c] - moved.slides[c] - moved.creep[c])
@@ -790,6 +842,20 @@ fn volcanoes(seed: u64, ground: &Grid, a: &Continent) -> (Vec<[f64; 2]>, [f64; 2
     (vents, [x, y], a.motion[boundary(c).owner as usize])
 }
 
+/// Mud that floods lay in the hollows too shallow for a lake.
+fn shallows(grid: &Grid, z: &[f64]) -> Vec<f64> {
+    /// Least depth of a lasting hollow, in metres.
+    const DEPTH: f64 = 4.0;
+    let routes = Routes::new(grid, z);
+    let mut silt = vec![0.0; z.len()];
+    for basin in basins(grid, &routes.lake) {
+        if basin.iter().all(|&c| routes.depth[c] < DEPTH) {
+            basin.iter().for_each(|&c| silt[c] = routes.depth[c]);
+        }
+    }
+    silt
+}
+
 /// Bring the water of a lake to one level.
 fn level_lake(z: &[f64], basin: &[usize], stored: &mut [f64]) {
     let volume: f64 = basin.iter().map(|&c| stored[c]).sum();
@@ -811,7 +877,7 @@ fn level_lake(z: &[f64], basin: &[usize], stored: &mut [f64]) {
 
 /// Spread the sediment of a lake over its bed. The path across standing water
 /// only finds the outlet, and must not leave a dam along it.
-fn level_bed(basin: &[usize], room: &[f64], settled: &mut [f64]) {
+pub(crate) fn level_bed(basin: &[usize], room: &[f64], settled: &mut [f64]) {
     let total: f64 = basin.iter().map(|&c| room[c]).sum();
     if basin.len() < 2 || total <= 0.0 {
         return;

@@ -1,6 +1,8 @@
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::process::exit;
 use world_builder::atlas::Atlas;
+use world_builder::relief::Relief;
 use world_builder::world::{Settings, World};
 
 const USAGE: &str = "\
@@ -10,11 +12,14 @@ world-builder [options]
   --spacing M         side of a cell in metres: 1000, 2000, 4000 or 8000 (1000)
   --land SHARE        target share of land, 0.2 to 0.65 (0.5)
   --epochs N          steps of 2000 years (50)
-  --out FILE          atlas to write, with a picture beside it (world.npz)";
+  --fine M            side of a cell of the final relief in metres: 250, 500 or
+                      1000, 0 for none (250)
+  --out FILE          atlas to write, with pictures beside it (world.npz)";
 
 struct Args {
     settings: Settings,
     epochs: usize,
+    fine: usize,
     out: PathBuf,
 }
 
@@ -22,6 +27,7 @@ fn parse() -> Option<Args> {
     let mut args = Args {
         settings: Settings::new(42),
         epochs: 50,
+        fine: 250,
         out: PathBuf::from("world.npz"),
     };
     let mut words = std::env::args().skip(1);
@@ -33,6 +39,7 @@ fn parse() -> Option<Args> {
             "--spacing" => args.settings.spacing = next()?.parse().ok()?,
             "--land" => args.settings.land = next()?.parse().ok()?,
             "--epochs" => args.epochs = next()?.parse().ok()?,
+            "--fine" => args.fine = next()?.parse().ok()?,
             "--out" => args.out = next()?.into(),
             _ => return None,
         }
@@ -44,6 +51,7 @@ fn main() {
     let Some(Args {
         settings,
         epochs,
+        fine,
         out,
     }) = parse()
     else {
@@ -59,12 +67,21 @@ fn main() {
             e.year, e.level, e.peak, e.ice, e.river, e.export
         );
     }
-    let atlas = Atlas::new(&world);
-    let picture = out.with_extension("png");
-    for (path, result) in [(&out, atlas.save(&out)), (&picture, atlas.draw(&picture))] {
+    let written = |path: &Path, result: io::Result<()>| {
         if let Err(error) = result {
             eprintln!("cannot write {}: {error}", path.display());
             exit(1);
         }
+    };
+    let mut atlas = Atlas::new(&world);
+    let picture = out.with_extension("png");
+    written(&picture, atlas.draw(&picture));
+    if fine > 0 {
+        let relief = Relief::new(&world, fine);
+        drop(world);
+        let picture = out.with_extension("fine.png");
+        written(&picture, relief.draw(&picture));
+        atlas.refine(relief);
     }
+    written(&out, atlas.save(&out));
 }

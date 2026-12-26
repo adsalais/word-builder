@@ -5,8 +5,9 @@ Diverse and surprising landscapes matter more than physical accuracy.
 
 ## Where things are
 
-- `src/`: the generator in Rust. `world.rs` runs the epochs, `atlas.rs` lists
-  what is saved.
+- `src/`: the generator in Rust. `world.rs` runs the epochs, `relief.rs` then
+  carves the final relief at 250 m, `atlas.rs` lists what is saved.
+  `lakes.rs` balances what each lake receives with what it loses.
 - `worlds/`: atlases and pictures made by the Rust version, not in git.
 - `experiments/`: the Python prototype the Rust was ported from. It is kept but
   no longer updated: the Rust has moved on, and the same seed gives another
@@ -31,16 +32,24 @@ started at once filled it, and the system killed the session.
 - Measured for one Python world: 1.6 GB to create at 4 km, 1.3 GB and 8.5
   minutes for a whole run at 2 km. Measure a finer grid alone
   (`/usr/bin/time -v`) before relying on it.
-- Whole runs in Rust: 1.9 GB and 95 seconds at 1 km, 0.6 GB and 25 seconds at
-  2 km.
+- Whole runs in Rust: 4.7 GB and 93 seconds with the relief at 250 m, 1.9 GB
+  and 50 seconds without it (`--fine 0`), 0.6 GB and 18 seconds without it at
+  2 km. Memory traffic is the limit, not arithmetic: 4 threads are as fast as
+  16. Fewer passes over the grid help more than faster formulas.
 - Try an idea on the coarsest grid that shows it (`--cells 128` or `256`).
 
 ## Building a world
 
     cargo run --release -- --seed 42 --out worlds/world-42.npz
 
-It writes the atlas and a picture beside it, with cells of 1 km. `--spacing
-2000` gives much the same world, faster.
+It simulates cells of 1 km, then carves a relief of 250 m. It writes the atlas,
+a picture of the simulation (`.png`) and one of the relief (`.fine.png`).
+`--spacing 2000` gives much the same world, faster. `--fine 0` leaves out the
+relief, `--fine 1000` tries it on wide cells.
+
+The layers `fine_*` hold the relief: height, rock, sediment, lake depth, river
+flow. The others describe the same world at 1 km. Rivers have the same course
+in both, within one cell.
 
 The processes were tuned at 2 km. What moves by a number of cells or passes
 must scale with `Grid::detail`, or a finer grid weakens it.

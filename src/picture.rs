@@ -3,6 +3,7 @@
 use crate::atlas::{Atlas, Values};
 use crate::biomes::{BIOMES, ICE, LAKE, SEA_ICE, STEPPE};
 use crate::grid::{AROUND, Grid};
+use crate::relief::Relief;
 use crate::world::YEAR;
 use rayon::prelude::*;
 use std::io;
@@ -16,6 +17,8 @@ const SCALE: f64 = 1.5;
 const GAP: usize = 24;
 /// Rivers below this many m3/s are not drawn.
 const DRAWN: f32 = 5.0;
+/// Water less deep than this many metres is not drawn.
+const SHALLOW: f64 = 1.5;
 const LAKE_COLOR: Color = [59.0, 164.0, 203.0];
 const RIVER_COLOR: Color = [29.0, 98.0, 145.0];
 const BARE: Color = [128.0, 116.0, 106.0];
@@ -59,7 +62,6 @@ fn palette(stops: &[(f64, Color)], v: f64) -> Color {
 /// How far each place lies under the surface of a lake, negative on its banks.
 /// The outline then follows the ground instead of the cells.
 fn flooded(grid: &Grid, z: &[f32], water: &[f32]) -> Vec<[f64; 1]> {
-    const SHALLOW: f64 = 1.5;
     grid.each(|i, j| {
         let c = i * grid.cols + j;
         let depth = water[c] as f64;
@@ -74,6 +76,23 @@ fn flooded(grid: &Grid, z: &[f32], water: &[f32]) -> Vec<[f64; 1]> {
             .fold(f64::NEG_INFINITY, f64::max);
         [(surface - z[c] as f64 - SHALLOW).clamp(-120.0, -0.25)]
     })
+}
+
+/// Colour of land lit from the north-west.
+fn lit(color: Color, (north, east): (f64, f64), base: f64, depth: f64, soft: f64) -> Color {
+    let slant = (east + north) / (soft + east * east + north * north).sqrt();
+    let light = (base - depth * slant).clamp(0.5, 1.3);
+    color.map(|v| (v * light).min(255.0))
+}
+
+fn write(path: &Path, wide: usize, high: usize, bytes: &[u8]) -> io::Result<()> {
+    let file = io::BufWriter::new(std::fs::File::create(path)?);
+    let mut encoder = png::Encoder::new(file, wide as u32, high as u32);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder
+        .write_header()?
+        .write_image_data(bytes)
+        .map_err(io::Error::from)
 }
 
 struct Canvas {
@@ -191,18 +210,12 @@ impl Atlas {
         let Values::U8(biome) = self.layer("biome") else {
             panic!("biomes are bytes")
         };
-        let light = |c: usize, base: f64, depth: f64, soft: f64| {
-            let (dy, dx) = slope[c];
-            let slant = (dx + dy) / (soft + dx * dx + dy * dy).sqrt();
-            (base - depth * slant).clamp(0.5, 1.3)
-        };
-        let shaded = |color: Color, light: f64| color.map(|v| (v * light).min(255.0));
         let relief = grid.each(|i, j| {
             let c = i * grid.cols + j;
             if sea[c] {
                 palette(&SEA, z[c])
             } else {
-                shaded(palette(&LAND, z[c]), light(c, 0.96, 0.45, 0.015))
+                lit(palette(&LAND, z[c]), slope[c], 0.96, 0.45, 0.015)
             }
         });
         let life = grid.each(|i, j| {
@@ -224,7 +237,7 @@ impl Atlas {
             } else {
                 ((steep - 0.09) / 0.16).clamp(0.0, 0.8)
             };
-            shaded(mix(color, BARE, bare), light(c, 0.98, 0.5, 0.006))
+            lit(mix(color, BARE, bare), slope[c], 0.98, 0.5, 0.006)
         });
         let left = self.map(&relief, &vec![false; grid.cells()]);
         let ice: Vec<bool> = biome.iter().map(|&b| b == ICE).collect();
@@ -246,10 +259,69 @@ impl Atlas {
                 bytes.extend(p.map(|v| v.round() as u8));
             }
         }
-        let file = io::BufWriter::new(std::fs::File::create(path)?);
-        let mut encoder = png::Encoder::new(file, wide as u32, left.high as u32);
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.write_header()?.write_image_data(&bytes)?;
-        Ok(())
+        write(path, wide, left.high, &bytes)
+    }
+}
+
+impl Relief {
+    /// The fine relief with its rivers and lakes, north up.
+    pub fn draw(&self, path: &Path) -> io::Result<()> {
+        /// Side of a pixel in metres.
+        const PIXEL: f64 = 500.0;
+        let grid = &self.grid;
+        // Rivers are drawn wider than they are, by their flow: 250 m for 1 m3/s,
+        // 1.5 km for 200.
+        let mut ink = vec![0f32; self.z.len()];
+        for c in (0..ink.len()).filter(|&c| self.flow[c] > 1.0) {
+            let half = 125.0 * self.flow[c].powf(0.34);
+            let wide = (half / grid.h).ceil() as isize;
+            for (y, x) in (-wide..=wide).flat_map(|y| (-wide..=wide).map(move |x| (y, x))) {
+                if let Some(k) = grid.near(c / grid.cols, c % grid.cols, (y, x)) {
+                    let far = grid.h * (y as f64).hypot(x as f64);
+                    let part = ((half - far) / grid.h + 0.5).clamp(0.0, 1.0);
+                    ink[k] = ink[k].max(part as f32);
+                }
+            }
+        }
+        // A lake hides the river that crosses it, unless it is only a flooded
+        // stretch of its valley.
+        let mut open = vec![false; self.z.len()];
+        let around = || (-3..=3).flat_map(|y| (-3..=3).map(move |x| (y, x)));
+        let near = |c: usize, side| grid.near(c / grid.cols, c % grid.cols, side);
+        for c in grid.core().filter(|&c| self.water[c] > 0.0) {
+            if around().all(|side| near(c, side).is_some_and(|k| self.water[k] > 0.0)) {
+                around().for_each(|side| open[near(c, side).unwrap()] = true);
+            }
+        }
+        let color = |c: usize| {
+            let z = self.z[c];
+            if self.sea[c] {
+                return palette(&SEA, z);
+            }
+            let slope = grid.slopes(&self.z, c / grid.cols, c % grid.cols);
+            let land = lit(palette(&LAND, z), slope, 0.96, 0.5, 0.03);
+            // Shallow water lets the ground show through.
+            let water = (self.water[c] / SHALLOW).min(1.0).sqrt();
+            let color = mix(land, LAKE_COLOR, water);
+            mix(
+                color,
+                RIVER_COLOR,
+                if open[c] { 0.0 } else { ink[c] as f64 },
+            )
+        };
+        let times = (PIXEL / grid.h).max(1.0) as usize;
+        let coarse = grid.coarser(times);
+        let wide = coarse.cols - 2 * coarse.pad;
+        let high = coarse.rows - 2 * coarse.pad;
+        let mut bytes = vec![0; wide * high * 3];
+        bytes.par_chunks_mut(3).enumerate().for_each(|(p, out)| {
+            let (i, j) = (high - 1 - p / wide + coarse.pad, p % wide + coarse.pad);
+            let cells = coarse.block(times, i * coarse.cols + j).map(color);
+            let sum = cells.fold([0.0; 3], |s, v| [0, 1, 2].map(|k| s[k] + v[k]));
+            for (out, sum) in out.iter_mut().zip(sum) {
+                *out = (sum / (times * times) as f64).round() as u8;
+            }
+        });
+        write(path, wide, high, &bytes)
     }
 }

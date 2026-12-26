@@ -1,6 +1,7 @@
 //! Rockfalls, landslides and creeping soil, and the water held in the ground.
 
 use crate::grid::{AROUND, Grid, each, update};
+use rayon::prelude::*;
 
 /// Depths moved since the start of a call.
 pub struct Moved {
@@ -31,14 +32,23 @@ impl Ground {
     }
 }
 
+/// What the size of the cells changes on a slope.
+pub struct Slopes {
+    /// Steepness of the slopes that hold. Wide cells even out rock faces.
+    pub steep: f64,
+    /// Creep of the soil.
+    pub creep: f64,
+}
+
 /// Move rubble and soil down to stable slopes. `wet` is how soaked the ground is.
 pub fn gravity(
     grid: &Grid,
-    z: &mut [f64],
-    stock: &mut [f64],
+    z: &mut Vec<f64>,
+    stock: &mut Vec<f64>,
     rock: &[f64],
     wet: &[f64],
     level: f64,
+    slopes: &Slopes,
 ) -> Moved {
     let zero = || vec![0.0; z.len()];
     let mut moved = Moved {
@@ -47,47 +57,96 @@ pub fn gravity(
         creep: zero(),
         received: zero(),
     };
-    let wander = grid.detail().pow(2) as f64;
+    let n = grid.cols;
+    let (mut lower, mut thinner) = (zero(), zero());
     for _ in 0..3 {
-        let grounds = each(z.len(), |c| {
-            if z[c] <= level {
+        let (height, soil): (&[f64], &[f64]) = (z, stock);
+        let ground = |c: usize| {
+            if height[c] <= level {
                 return Ground::default();
             }
             Ground {
                 // Thresholds at the scale of the grid, not angles of rock faces.
-                failure: (0.43 - 0.14 * (rock[c] - 1.0) - 0.10 * wet[c]).clamp(0.21, 0.56),
-                friction: (0.33 - 0.21 * wet[c]).clamp(0.12, 0.33),
-                creep: (0.006 + 0.012 * wet[c]) * wander,
+                failure: slopes.steep
+                    * (0.43 - 0.14 * (rock[c] - 1.0) - 0.10 * wet[c]).clamp(0.21, 0.56),
+                friction: slopes.steep * (0.33 - 0.21 * wet[c]).clamp(0.12, 0.33),
+                creep: (0.006 + 0.012 * wet[c]) * slopes.creep,
                 // Each of eight faces can spend at most one eighth of each budget.
-                bare: (-stock[c] / 8.0).exp() / 8.0,
-                soil: stock[c] / 8.0,
+                bare: (-soil[c] / 8.0).exp() / 8.0,
+                soil: soil[c] / 8.0,
             }
-        });
-        let sent = |a: usize, b: usize, k: usize| {
-            grounds[a].sends((z[a] - z[b]).max(0.0), grid.reach(k), grid.h)
         };
-        let sums = grid.each(|i, j| {
-            let c = i * grid.cols + j;
-            let mut sums = [0.0; 3];
-            for (k, &side) in AROUND.iter().enumerate() {
-                if let Some(n) = grid.near(i, j, side) {
-                    let part = sent(c, n, k);
-                    (0..3).for_each(|m| sums[m] += part[m]);
-                }
-            }
-            sums
-        });
-        let gain = grid.received(|a, b, k| sent(a, b, k).iter().sum());
-        update(stock, |c, v| {
-            *v = (*v + gain[c] - sums[c][1] - sums[c][2]).max(0.0)
-        });
-        update(z, |c, v| {
-            *v += gain[c] - sums[c][0] - sums[c][1] - sums[c][2]
-        });
-        update(&mut moved.falls, |c, v| *v += sums[c][0]);
-        update(&mut moved.slides, |c, v| *v += sums[c][1]);
-        update(&mut moved.creep, |c, v| *v += sums[c][2]);
-        crate::grid::add(&mut moved.received, &gain);
+        // One pass over the memory: only three rows of `Ground` exist at once.
+        let line = |i: usize| -> Vec<Ground> { (i * n..(i + 1) * n).map(ground).collect() };
+        const BAND: usize = 16;
+        lower
+            .par_chunks_mut(n * BAND)
+            .zip(thinner.par_chunks_mut(n * BAND))
+            .zip(moved.falls.par_chunks_mut(n * BAND))
+            .zip(moved.slides.par_chunks_mut(n * BAND))
+            .zip(moved.creep.par_chunks_mut(n * BAND))
+            .zip(moved.received.par_chunks_mut(n * BAND))
+            .enumerate()
+            .for_each(
+                |(band, (((((lower, thinner), falls), slides), creep), received))| {
+                    let first = band * BAND;
+                    let mut rows = [
+                        if first > 0 {
+                            line(first - 1)
+                        } else {
+                            Vec::new()
+                        },
+                        line(first),
+                        Vec::new(),
+                    ];
+                    for (at, lower) in lower.iter_mut().enumerate() {
+                        let (i, j) = (first + at / n, at % n);
+                        if j == 0 {
+                            if at > 0 {
+                                rows.rotate_left(1);
+                            }
+                            rows[2] = if i + 1 < grid.rows {
+                                line(i + 1)
+                            } else {
+                                Vec::new()
+                            };
+                        }
+                        let c = i * n + j;
+                        // What leaves on each account, then what comes in.
+                        let (mut out, mut gain) = ([0.0; 3], 0.0);
+                        for (k, &(y, x)) in AROUND.iter().enumerate() {
+                            let Some(other) = grid.near(i, j, (y, x)) else {
+                                continue;
+                            };
+                            // Only the higher of the two cells sends anything.
+                            let drop = height[c] - height[other];
+                            let goes = drop > 0.0;
+                            if height[if goes { c } else { other }] <= level {
+                                continue;
+                            }
+                            let from = if goes {
+                                &rows[1][j]
+                            } else {
+                                &rows[1usize.wrapping_add_signed(y)][j.wrapping_add_signed(x)]
+                            };
+                            let part = from.sends(drop.abs(), grid.reach(k), grid.h);
+                            if goes {
+                                (0..3).for_each(|m| out[m] += part[m]);
+                            } else {
+                                gain += part.iter().sum::<f64>();
+                            }
+                        }
+                        *lower = height[c] + (gain - out[0] - out[1] - out[2]);
+                        thinner[at] = (soil[c] + gain - out[1] - out[2]).max(0.0);
+                        falls[at] += out[0];
+                        slides[at] += out[1];
+                        creep[at] += out[2];
+                        received[at] += gain;
+                    }
+                },
+            );
+        std::mem::swap(z, &mut lower);
+        std::mem::swap(stock, &mut thinner);
     }
     moved
 }
@@ -115,34 +174,43 @@ pub fn aquifer(
         (runoff[c] * years * (0.08 + 0.45 * perm[c])).min(120.0 + 240.0 * perm[c])
     });
     crate::grid::add(stock, &seeping);
+    let n = grid.cols;
+    // Ease of flow to the next cell north and east.
+    let ease = grid.each(|i, j| {
+        let c = i * n + j;
+        [(1, 0), (0, 1)].map(|side| {
+            let next = grid.near(i, j, side);
+            next.map_or(0.0, |k| 0.012 + 0.04 * perm[c].min(perm[k]))
+        })
+    });
+    // Nothing moves out at sea.
+    let spans = grid.spans(|c| !sea[c], 1);
+    let mut state = vec![(0.0, 0.0); z.len()];
     for _ in 0..4 * grid.detail().pow(2) {
-        let head = |c: usize| {
-            if sea[c] {
-                0.0
-            } else {
-                z[c] + (stock[c] - capacity(perm[c])) / 0.22
+        // Height of the water, and the most that may leave on one side.
+        grid.along(&spans, &mut state, |c, v| {
+            if !sea[c] {
+                let head = z[c] + (stock[c] - capacity(perm[c])) / 0.22;
+                *v = (head, 0.24 * stock[c]);
             }
-        };
-        let most = |c: usize| if sea[c] { 0.0 } else { 0.24 * stock[c] };
-        // From a cell to the next one north or east, negative the other way.
-        let flux = |a: usize, b: usize| {
-            let mobility = 0.012 + 0.04 * perm[a].min(perm[b]);
-            ((head(a) - head(b)) * mobility).clamp(-most(b), most(a))
-        };
-        let change = grid.each(|i, j| {
-            let c = i * grid.cols + j;
-            let side = |y, x| grid.near(i, j, (y, x));
-            let out = [side(1, 0), side(0, 1)]
-                .into_iter()
-                .flatten()
-                .map(|n| flux(c, n));
-            let into = [side(-1, 0), side(0, -1)]
-                .into_iter()
-                .flatten()
-                .map(|n| flux(n, c));
-            into.sum::<f64>() - out.sum::<f64>()
         });
-        crate::grid::add(stock, &change);
+        // From a cell to the next one north or east, negative the other way.
+        let flux = |a: usize, b: usize, side: usize| {
+            let ((high, most), (low, back)) = (state[a], state[b]);
+            ((high - low) * ease[a][side]).max(-back).min(most)
+        };
+        grid.along(&spans, stock, |c, v| {
+            let (i, j) = (c / n, c % n);
+            let north = if i + 1 < grid.rows {
+                flux(c, c + n, 0)
+            } else {
+                0.0
+            };
+            let east = if j + 1 < n { flux(c, c + 1, 1) } else { 0.0 };
+            let south = if i > 0 { flux(c - n, c, 0) } else { 0.0 };
+            let west = if j > 0 { flux(c - 1, c, 1) } else { 0.0 };
+            *v += (south + west) - (north + east);
+        });
     }
     let springs = each(z.len(), |c| {
         let room = capacity(perm[c]);
@@ -172,7 +240,19 @@ mod tests {
         let mut z = grid.each(|_, j| if j < 10 { 400.0 } else { 10.0 });
         let mut stock = vec![1.0; 400];
         let before: f64 = z.iter().sum();
-        let moved = gravity(&grid, &mut z, &mut stock, &[1.0; 400], &[0.5; 400], 0.0);
+        let slopes = Slopes {
+            steep: 1.0,
+            creep: 1.0,
+        };
+        let moved = gravity(
+            &grid,
+            &mut z,
+            &mut stock,
+            &[1.0; 400],
+            &[0.5; 400],
+            0.0,
+            &slopes,
+        );
         assert!((z.iter().sum::<f64>() - before).abs() < 1e-6);
         let loose = 400.0 + moved.falls.iter().sum::<f64>();
         assert!((stock.iter().sum::<f64>() - loose).abs() < 1e-6);
