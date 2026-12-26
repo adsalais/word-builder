@@ -1,7 +1,7 @@
 //! What decides the biomes, kept from the simulation so that the fine relief can
 //! find its own.
 
-use crate::biomes::{COLD_DESERT, CORAL_REEF, HOT_DESERT, Place, SAND_SEA};
+use crate::biomes::{BEACH, COLD_DESERT, CORAL_REEF, HOT_DESERT, Place, SAND_SEA};
 use crate::dunes::Sands;
 use crate::grid::{Grid, each};
 use crate::relief::{Lens, Relief};
@@ -23,6 +23,8 @@ pub struct Sky {
     pub maritime: f64,
     pub calm: f64,
     pub blend: f64,
+    /// Strength of the waves.
+    pub waves: f64,
 }
 
 /// What a cell of the simulation is or is not.
@@ -83,6 +85,9 @@ impl Life {
         each(n, |c| {
             if relief.sea[c] && relief.reefs.part.get(c).is_some_and(|v| *v > 0) {
                 return CORAL_REEF;
+            }
+            if relief.beach[c] {
+                return BEACH;
             }
             let at = lens.at(c);
             let near = |k: usize| {

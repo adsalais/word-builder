@@ -174,6 +174,7 @@ impl Atlas {
             maritime: maritime[c],
             calm: calm[c],
             blend: blend[c],
+            waves: world.waves[c],
         });
         let traits = each(n, |c| Traits {
             shore: beach[c],

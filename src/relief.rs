@@ -42,6 +42,8 @@ pub struct Relief {
     pub sand: Vec<f64>,
     /// `reefs::raise` grows them.
     pub reefs: Reefs,
+    /// Sand beaches. `beaches::lay` finds them.
+    pub beach: Vec<bool>,
 
     /// Water running through each cell, in m3/s.
     pub flow: Vec<f64>,
@@ -388,6 +390,7 @@ impl Relief {
             sediment: stock,
             sand: vec![0.0; n],
             reefs: Reefs::default(),
+            beach: vec![false; n],
 
             rock,
             water: depth,

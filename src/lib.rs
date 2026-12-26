@@ -2,6 +2,7 @@
 //! coarse simulation of plates, climate, water and ice, then a finer relief.
 
 pub mod atlas;
+pub mod beaches;
 pub mod beds;
 pub mod biomes;
 pub mod coast;
