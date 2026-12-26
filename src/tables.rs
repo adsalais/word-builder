@@ -7,7 +7,7 @@ use crate::fourier::blur;
 use crate::grid::{AROUND, Grid, add, each, ramp, update};
 use crate::noise::Noise;
 use crate::random::Random;
-use crate::rock::{CLIFF, CONGLOMERATE, GRANITE, LIMESTONE, SANDSTONE, SCHIST, SHALE};
+use crate::rock::{CLIFF, CONGLOMERATE, GRANITE, LIMESTONE, QUARTZITE, SANDSTONE, SCHIST, SHALE};
 use crate::zones;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -57,7 +57,12 @@ struct Style {
     cracks: (f64, f64, f64),
 }
 
-const STYLES: [Style; 3] = [
+/// Styles of the tablelands. The others belong to wonders.
+const COMMON: usize = 3;
+pub const TEPUI_STYLE: u8 = 3;
+pub const PILLAR_STYLE: u8 = 4;
+
+const STYLES: [Style; 5] = [
     // Buttes and mesas over a wide plain, as in Monument Valley.
     Style {
         beds: &[
@@ -103,7 +108,32 @@ const STYLES: [Style; 3] = [
         lag: 0.4,
         cracks: (3400.0, 0.8, 0.75),
     },
+    // Huge tables above the rainforest, as Auyan Tepui. Almost all is gone.
+    Style {
+        beds: &[bed(QUARTZITE, 650.0), bed(SHALE, 200.0)],
+        floor: GRANITE,
+        above: 850.0,
+        age: 1300.0,
+        river: 25e6,
+        lag: 1.0,
+        cracks: (13000.0, 0.7, 0.3),
+    },
+    // A plateau cut into a crowd of pillars, as Zhangjiajie.
+    Style {
+        beds: &[bed(CLIFF, 270.0), bed(SHALE, 90.0)],
+        floor: SCHIST,
+        above: 360.0,
+        age: 620.0,
+        river: 6e6,
+        lag: 1.0,
+        cracks: (3300.0, 0.7, 0.6),
+    },
 ];
+
+/// Height of the beds of a style over the plain.
+pub fn above(style: u8) -> f64 {
+    STYLES[style as usize].above
+}
 
 /// Rock at some depth under the top of the beds.
 pub fn rock(style: u8, depth: f64) -> u8 {
@@ -195,7 +225,7 @@ impl Tables {
             ramp((inland[c] - 0.75) / 0.2) * high * calm * dry * (1.0 + 0.4 * luck[c])
         });
         let mut random = Random::new(&[seed, 201]);
-        let first = random.choice(&[1.0; STYLES.len()]);
+        let first = random.choice(&[1.0; COMMON]);
         let mut list: Vec<Table> = Vec::new();
         while list.len() < MOST {
             let radius = random.uniform(42000.0, 78000.0);
@@ -215,7 +245,7 @@ impl Tables {
             list.push(Table {
                 at: [x, y],
                 radius,
-                style: ((first + list.len()) % STYLES.len()) as u8,
+                style: ((first + list.len()) % COMMON) as u8,
             });
         }
         let edges = [(202, 31000.0), (203, 9000.0)].map(|(key, w)| grid.noise(seed, key, w));
@@ -317,7 +347,9 @@ impl Site<'_> {
         let mut random = Random::new(&[self.seed, 218, table.style as u64, table.at[0] as u64]);
         let turn = random.unit() * PI;
         let cross = random.uniform(0.9, 1.45);
+        let common = (table.style as usize) < COMMON;
         let (space, weak, split) = style.cracks;
+        let broad = (0.2 * space).min(340.0);
         // Metres of ordinary rock that each metre here is worth, and whether a
         // crack is open there.
         let cells = each(n, |c| {
@@ -334,7 +366,7 @@ impl Site<'_> {
                 let space = space * (1.0 + 0.4 * k as f64);
                 let far = ((across / space).fract().abs() - 0.5).abs() * space;
                 let gap = 0.5 + 1.1 * gaps[k].at(x, y);
-                effort *= 1.0 - weak * ramp(weak + gap) * (-(far / 340.0).powi(2)).exp();
+                effort *= 1.0 - weak * ramp(weak + gap) * (-(far / broad).powi(2)).exp();
                 cracked |= gap < split && far < 0.75 * grid.h;
             }
             // Streams lead the cliffs up their valley.
@@ -344,7 +376,13 @@ impl Site<'_> {
         let effort: Vec<f64> = cells.iter().map(|v| v.0).collect();
         let age = each(n, |c| {
             let (x, y) = grid.place(whole(c));
-            style.age * (1.1 * ages[0].at(x, y) + 0.9 * ages[1].at(x, y)).exp()
+            // Wonders end in a few small outliers, not at a line.
+            let older = if common {
+                1.0
+            } else {
+                1.0 + 3.0 * (1.0 - part[c])
+            };
+            older * style.age * (1.1 * ages[0].at(x, y) + 0.9 * ages[1].at(x, y)).exp()
         });
 
         let cliffs = cliffs(style);

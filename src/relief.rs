@@ -10,6 +10,7 @@ use crate::rock::{self, Column};
 use crate::shores;
 use crate::slopes::{Slopes, gravity};
 use crate::tables::Site;
+use crate::towers::Towers;
 use crate::world::{World, YEAR, level_bed};
 
 /// Rounds of erosion, and the epochs each one stands for.
@@ -41,6 +42,8 @@ pub struct Relief {
 
     /// Water running through each cell, in m3/s.
     pub flow: Vec<f64>,
+    /// Waterfalls: east, north, height in metres and flow in m3/s.
+    pub falls: Vec<[f64; 4]>,
 }
 
 /// Where each fine cell reads the simulation.
@@ -177,7 +180,7 @@ fn beds(lens: &Lens, z: &[f64], flow: &Flow, still: &[bool]) -> Vec<f64> {
 
 impl Relief {
     /// `spacing` is the side of a cell in metres.
-    pub fn new(world: &World, spacing: usize) -> Self {
+    pub fn new(world: &World, spacing: usize, towers: &Towers) -> Self {
         let from = &world.grid;
         let times = from.h as usize / spacing;
         assert!(
@@ -283,21 +286,12 @@ impl Relief {
                     bed[c] = bed[c].min(height);
                 }
             }
-            for (c, height) in carved {
-                let c = c as usize;
-                stock[c] = match height - z[c] {
-                    // The beds that stood here carry no old sediment.
-                    more if more > 0.0 => stock[c] * (1.0 - more / 25.0).max(0.0),
-                    more => (stock[c] + more).clamp(0.0, stock[c]),
-                };
-                z[c] = height;
-                // The beds laid down during the run are gone.
-                first[c] = f32::INFINITY;
-            }
+            stand(&mut z, &mut stock, &mut first, carved);
         }
+
         drop(area);
         level_hollows(&grid, &hollow, &mut z, &mut stock, &bed);
-        let ground = Ground::new(world, &lens);
+        let ground = Ground::new(world, &lens, towers);
         let wet = each(n, |c| {
             from.between(|k| [world.wetness(k, waters.climate.mean(k))], lens.at(c))[0]
         });
@@ -339,6 +333,17 @@ impl Relief {
             });
         }
         level_hollows(&grid, &hollow, &mut z, &mut stock, &bed);
+        // Rain sinks into the rock of the towers. It hardly wears them, so they come
+        // after the erosion.
+        {
+            let area = {
+                let flow = run_off(world, &lens, &waters.climate, &z, &runoff);
+                each(n, |c| flow.area[c] as f32)
+            };
+            let tall = towers.raise(seed, from, &lens, &grid, &z, &area);
+            stand(&mut z, &mut stock, &mut first, tall);
+            level_hollows(&grid, &hollow, &mut z, &mut stock, &bed);
+        }
         let flow = run_off(world, &lens, &waters.climate, &z, &runoff);
         for (c, height) in shores::deltas(&grid, &z, &flow) {
             stock[c] += (height - z[c]).max(0.0);
@@ -347,6 +352,7 @@ impl Relief {
         drop(flow);
         let rock = ground.rock(&z, &stock, &first, &raised);
         let flow = run_off(world, &lens, &waters.climate, &z, &runoff);
+        let falls = falls(&grid, &z, &flow);
         let Routes { sea, depth, .. } = flow.routes;
         let mut ice = fjords::cover(&grid, &z, &sea, &waters.glaciers, shift, &place);
         let tongue: Vec<f32> = each(n, |c| ice[c] as f32);
@@ -363,6 +369,7 @@ impl Relief {
         Relief {
             flow: each(n, |c| if sea[c] { 0.0 } else { flow.q[c] / YEAR }),
             sea,
+            falls,
             grid,
             z,
             sediment: stock,
@@ -373,6 +380,67 @@ impl Relief {
             glacier: each(n, |c| tongue[c] > 0.0 && tongue[c] >= ice[c] as f32),
             ice,
         }
+    }
+}
+
+/// Places where a stream falls down a wall.
+fn falls(grid: &Grid, z: &[f64], flow: &Flow) -> Vec<[f64; 4]> {
+    /// Least flow in m3/s, least fall of a cell, and least height.
+    const LEAST: f64 = 0.2;
+    const STEEP: f64 = 0.35;
+    const HEIGHT: f64 = 80.0;
+    /// A wall is no wider than this. Longer descents are rapids between falls.
+    const WALL: f64 = 700.0;
+    let routes = &flow.routes;
+    let next = |c: usize| {
+        flow.next(c)
+            .filter(|_| !routes.sea[c] && flow.q[c] > LEAST * YEAR)
+    };
+    let away = |a: usize, b: usize| {
+        let (a, b) = (grid.place(a), grid.place(b));
+        (a.0 - b.0).hypot(a.1 - b.1)
+    };
+    // Drop to the next water, where it is steep enough.
+    let drop = |c: usize| {
+        let to = next(c)?;
+
+        let level = |c: usize| (z[c] + routes.depth[c]).max(0.0);
+        let fall = level(c) - level(to);
+        (fall > STEEP * away(c, to)).then_some((to, fall))
+    };
+    let mut inside = vec![false; z.len()];
+    let mut list = Vec::new();
+    // From the highest water down, so each wall is met by its top.
+    for &c in &flow.order {
+        let c = c as usize;
+        if inside[c] {
+            continue;
+        }
+        let (mut at, mut height) = (c, 0.0);
+        while let Some((to, fall)) = drop(at).filter(|v| away(c, v.0) < WALL) {
+            height += fall;
+            at = to;
+            inside[at] = true;
+        }
+        if height > HEIGHT && !grid.is_padding(c) {
+            let (x, y) = grid.place(c);
+            list.push([x, y, height, flow.q[c] / YEAR]);
+        }
+    }
+    list
+}
+
+/// Gives cells their `new` height. Rock that stands higher carries no old sediment,
+/// and the layers laid down during the run are gone.
+fn stand(z: &mut [f64], stock: &mut [f64], first: &mut [f32], new: Vec<(u32, f64)>) {
+    for (c, height) in new {
+        let c = c as usize;
+        stock[c] = match height - z[c] {
+            more if more > 0.0 => stock[c] * (1.0 - more / 25.0).max(0.0),
+            more => (stock[c] + more).clamp(0.0, stock[c]),
+        };
+        z[c] = height;
+        first[c] = f32::INFINITY;
     }
 }
 
@@ -402,13 +470,14 @@ fn sink(z: &mut [f64], stock: &mut [f64], bed: &[f64]) {
 struct Ground<'a> {
     world: &'a World,
     lens: &'a Lens<'a>,
+    towers: &'a Towers,
     /// Column values of the simulation, and the rock laid down during the run.
     columns: Vec<[f64; 6]>,
     laid: Vec<f64>,
 }
 
 impl<'a> Ground<'a> {
-    fn new(world: &'a World, lens: &'a Lens) -> Self {
+    fn new(world: &'a World, lens: &'a Lens, towers: &'a Towers) -> Self {
         let caps = world.beds.caps();
         let cells = world.z.len();
         Ground {
@@ -419,6 +488,7 @@ impl<'a> Ground<'a> {
             laid: each(cells, |c| world.beds.thickness(c)),
             world,
             lens,
+            towers,
         }
     }
 
@@ -430,6 +500,9 @@ impl<'a> Ground<'a> {
             let at = lens.at(c);
             let k = lens.cell(at);
             let bed = z[c] - stock[c] - raised[c];
+            if let Some(rock) = self.towers.rock(lens.from, k, at, z[c] - stock[c]) {
+                return rock;
+            }
             if let Some(rock) = world.beds.top[k].rock
                 && first[c] as f64 - bed < self.laid[k]
             {
@@ -540,4 +613,34 @@ fn wear(
     update(&mut settled, |c, v| *v = v.min(room[c]));
     add(stock, &settled);
     add(z, &settled);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stream_falls_where_a_wall_crosses_it() {
+        let grid = Grid {
+            rows: 60,
+            cols: 60,
+            h: 250.0,
+            pad: 0,
+        };
+        // A valley from a tableland down to a plain, then the sea.
+        let z = grid.each(|i, j| {
+            let side = 2.0 * (j as f64 - 30.0).abs();
+            match i {
+                _ if grid.is_edge(i, j) => -10.0,
+                0..3 => -10.0,
+                3..30 => 5.0 + i as f64 + side,
+                _ => 400.0 + i as f64 + side,
+            }
+        });
+        let flow = Flow::balanced(&grid, &z, &vec![1.0; grid.cells()], |_| 0.0);
+        let list = falls(&grid, &z, &flow);
+        let main = list.iter().max_by(|a, b| a[3].total_cmp(&b[3])).unwrap();
+        assert!((main[2] - 396.0).abs() < 5.0, "{main:?}");
+        assert_eq!((main[0] / 250.0) as usize, 30);
+    }
 }

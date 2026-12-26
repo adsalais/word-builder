@@ -172,6 +172,12 @@ impl Grid {
         i * self.cols + j
     }
 
+    /// Whether a cell lies outside the map that is kept.
+    pub fn is_padding(&self, c: usize) -> bool {
+        let inside = |k: usize, n: usize| (self.pad..n - self.pad).contains(&k);
+        !inside(c / self.cols, self.rows) || !inside(c % self.cols, self.cols)
+    }
+
     pub fn is_edge(&self, i: usize, j: usize) -> bool {
         i == 0 || j == 0 || i == self.rows - 1 || j == self.cols - 1
     }
