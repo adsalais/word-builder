@@ -20,6 +20,7 @@ pub mod random;
 pub mod relief;
 pub mod rivers;
 pub mod rock;
+pub mod shores;
 pub mod slopes;
 pub mod tables;
 pub mod volcano;

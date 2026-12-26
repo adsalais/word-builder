@@ -11,6 +11,7 @@ use crate::ice::{Ice, WINDOW};
 use crate::rain::{Climate, climate};
 use crate::rivers::{Flow, Routes};
 use crate::rock::{self, Column, Layers};
+use crate::shores;
 use crate::slopes::{Slopes, aquifer, capacity, gravity};
 use crate::tables::{FIRM, RISE, Tables};
 use crate::volcano::{Eruption, run};
@@ -654,6 +655,23 @@ impl World {
             z,
             silt,
         }
+    }
+
+    /// The final waters once their rivers have built deltas in the lakes, and
+    /// the swamps around these.
+    pub fn shores(&self) -> (Waters, Vec<bool>) {
+        let mut waters = self.waters();
+        let built = shores::deltas(&self.grid, &waters.z, &waters.flow);
+        for &(c, height) in &built {
+            waters.silt[c] += height - waters.z[c];
+            waters.z[c] = height;
+        }
+        let z = &waters.z;
+        let loss = |c: usize| self.lake_loss(c, z[c], &waters.climate);
+        waters.flow = Flow::balanced(&self.grid, z, &self.runoff, loss);
+        waters.stored = waters.flow.routes.depth.clone();
+        let swamps = shores::swamps(&self.grid, z, &waters.flow, &built);
+        (waters, swamps)
     }
 
     /// Rivers and waves wear the land and lay it down again. Returns the volume

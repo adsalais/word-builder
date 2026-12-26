@@ -6,6 +6,7 @@ use crate::grid::{Grid, add, each, update};
 use crate::noise::Noise;
 use crate::rivers::{Flow, Routes};
 use crate::rock::{self, Column};
+use crate::shores;
 use crate::slopes::{Slopes, gravity};
 use crate::tables::Site;
 use crate::world::{World, YEAR, level_bed};
@@ -315,6 +316,12 @@ impl Relief {
             });
         }
         level_hollows(&grid, &hollow, &mut z, &mut stock, &bed);
+        let flow = run_off(world, &lens, &waters.climate, &z, &runoff);
+        for (c, height) in shores::deltas(&grid, &z, &flow) {
+            stock[c] += (height - z[c]).max(0.0);
+            z[c] = height;
+        }
+        drop(flow);
         let rock = ground.rock(&z, &stock, &first, &raised);
         let flow = run_off(world, &lens, &waters.climate, &z, &runoff);
         let Routes { sea, depth, .. } = flow.routes;

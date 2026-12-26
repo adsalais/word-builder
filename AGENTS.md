@@ -9,6 +9,8 @@ Diverse and surprising landscapes matter more than physical accuracy.
   carves the final relief at 250 m, `atlas.rs` lists what is saved.
   `lakes.rs` balances what each lake receives with what it loses.
   `tables.rs` places the tablelands and moves their cliffs back.
+  `shores.rs` gives lakes their deltas, swamps and damp air, once the epochs
+  are over.
 - `worlds/`: atlases and pictures made by the Rust version, not in git.
 - `experiments/`: the Python prototype the Rust was ported from. It is kept but
   no longer updated: the Rust has moved on, and the same seed gives another
@@ -33,7 +35,7 @@ started at once filled it, and the system killed the session.
 - Measured for one Python world: 1.6 GB to create at 4 km, 1.3 GB and 8.5
   minutes for a whole run at 2 km. Measure a finer grid alone
   (`/usr/bin/time -v`) before relying on it.
-- Whole runs in Rust: 4.9 GB and 103 seconds with the relief at 250 m, 1.9 GB
+- Whole runs in Rust: 4.9 GB and 110 seconds with the relief at 250 m, 1.9 GB
   and 50 seconds without it (`--fine 0`), 0.6 GB and 18 seconds without it at
   2 km. Memory traffic is the limit, not arithmetic: 4 threads are as fast as
   16. Fewer passes over the grid help more than faster formulas.
