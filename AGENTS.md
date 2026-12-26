@@ -12,20 +12,22 @@ Diverse and surprising landscapes matter more than physical accuracy.
   `fjords.rs` raises highlands on cold coasts, then cuts the troughs of old
   glaciers through them and lets the glaciers of today flow down.
   `life.rs` finds the biomes of the fine relief.
+  `niches.rs` finds the places that the climate alone does not tell apart: fog,
+  fresh lava, badlands and salt lakes.
   `shores.rs` gives lakes their deltas and swamps, and spreads the air of the
   sea and the lakes over the land, once the epochs are over.
   `dunes.rs` finds where the wind gathers the sand of the deserts, and lays the
   dunes on the fine relief.
   `wonders.rs` names the natural wonders and places the lagoon dunes.
-    `towers.rs` places the wonders made of towers of rock, and the common hills of
+  `towers.rs` places the wonders made of towers of rock, and the common hills of
   limestone.
-    `geology.rs` shares the land between six kinds of country, each with its own
+  `geology.rs` shares the land between six kinds of country, each with its own
   rocks. `rock.rs` holds the rocks and how they resist.
-    `landforms.rs` gives each kind of country the relief it had before the first
+  `landforms.rs` gives each kind of country the relief it had before the first
   epoch, then its domes and small lakes on the fine relief.
   `coast.rs` builds land at the mouths of rivers and cuts the sea cliffs.
   `plants.rs` tells how plants hold the ground during the epochs.
-    `beaches.rs` lays sand at the bottom of bays and behind reefs.
+  `beaches.rs` lays sand at the bottom of bays and behind reefs.
   `reefs.rs` raises old volcanoes in the open sea, then grows the coral reefs on
   the fine relief.
 - `worlds/`: atlases and pictures made by the Rust version, not in git.
@@ -129,9 +131,26 @@ the shore. They are a biome of the fine relief. During the epochs, bays and cora
 take away up to 80% of the wear by waves. The tide keeps low lagoons near the sea
 open, so they are sea on both maps.
 
+Nine biomes depend on more than rain and warmth. New ones go at the end of the list
+in `biomes.rs`, since atlases store their number. Fray every limit with `blend`, or
+borders follow straight bands of rain and latitude.
+
+- Badlands: soft rock where some rain falls but few plants grow, 1.2% of the land.
+  Their ridges and flat-topped hills come after the erosion of the fine relief, as they
+  are too soft to outlast it. Gullies of 5 to 50 m belong to the local terrain.
+- Moor and peat bog: takes the place of marsh on the river plains north of about 47°.
+  It is rare.
+- Cloud forest, then high moor above it: mountains of the tropics.
+- Lava field: lava of the last epochs, sooner green where it rains.
+- Fog desert and giant tree forest: western coasts, where cold water brings fog. A
+  world whose deserts have no such coast holds almost no fog desert.
+- Salt lake: a lake without outlet in dry air.
+- Kelp forest: rocky and lively sea of 3 to 32 m, colder than corals like.
+
+The layer `salt_lake` marks the salt lakes, and `badlands` how much of each cell is
+badlands, from 0 to 1.
+
 ## Natural wonders
-
-
 
 A natural wonder is a feature that happens once in the world. Each one looks for
 the best place that its nature allows. It must grow out of the country around it:
@@ -154,10 +173,11 @@ the kinds that are missing.
 7. Rock drums, after Meteora in Greece: a few huge towers of conglomerate, in a
    temperate land.
 8. Sea stacks, after the Old Man of Hoy in Scotland: cliffs of 150 m and stacks,
-      on a coast of the north.
+   on a coast of the north.
 9. Blue hole, after the one of Belize: a round hole 125 m deep in the lagoon of an
    atoll. Only on the fine relief.
-
+10. Pink lake, after Lake Natron in Tanzania: the salt lake that is warmest, driest
+    and shallowest for its size. The other salt lakes are pale.
 
 2 to 5 and 7 are steps of one story: cracks open in a thick rock and its walls
 move back. They come after the erosion of the fine relief, as rain sinks into

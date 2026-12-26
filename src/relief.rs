@@ -5,6 +5,8 @@ use crate::flood::{basins, ocean};
 use crate::geology;
 use crate::grid::{Grid, add, each, ramp, update};
 use crate::landforms::{self, Mark};
+use crate::life::Life;
+use crate::niches;
 use crate::noise::Noise;
 use crate::reefs::{self, Reefs};
 use crate::rivers::{Flow, Routes};
@@ -189,7 +191,8 @@ fn beds(lens: &Lens, z: &[f64], flow: &Flow, still: &[bool]) -> Vec<f64> {
 
 impl Relief {
     /// `spacing` is the side of a cell in metres.
-    pub fn new(world: &World, spacing: usize, towers: &Towers) -> Self {
+    pub fn new(world: &World, spacing: usize, life: &Life) -> Self {
+        let towers = &life.towers;
         let from = &world.grid;
         let times = from.h as usize / spacing;
         assert!(
@@ -299,6 +302,16 @@ impl Relief {
         }
 
         drop(area);
+        // Badlands: bare ground for the rain to cut.
+        let bad = each(n, |c| {
+            let [part] = from.between(|k| [life.niches[k].gullies], lens.at(c));
+            if z[c] <= 5.0 || hollow[c] || bed[c].is_finite() {
+                0f32
+            } else {
+                part as f32
+            }
+        });
+        update(&mut stock, |c, v| *v *= 1.0 - bad[c] as f64);
         level_hollows(&grid, &hollow, &mut z, &mut stock, &bed);
         let ground = Ground::new(world, &lens, towers);
         let wet = each(n, |c| {
@@ -325,7 +338,7 @@ impl Relief {
                 };
                 [geology::rounding(kind) * green * (1.0 - tables.part[k])]
             };
-            from.between(read, lens.at(c))[0] as f32
+            from.between(read, lens.at(c))[0] as f32 * (1.0 - bad[c])
         });
         for round in 0..ROUNDS {
             sink(&mut z, &mut stock, &bed);
@@ -336,7 +349,10 @@ impl Relief {
             let flow = run_off(world, &lens, &waters.climate, &z, &runoff);
             let cut = each(n, |c| {
                 let kind = world.geology.kind[lens.cell(lens.at(c))];
-                ease[c] * geology::streams(kind, flow.q[c] / YEAR)
+                let flow = flow.q[c] / YEAR;
+                ease[c]
+                    * geology::streams(kind, flow).max(bad[c] as f64)
+                    * niches::gully(bad[c] as f64, flow)
             });
             wear(&grid, &mut z, &mut stock, &flow, &cut, &bed, &hollow);
             landforms::round(&grid, &mut z, &mut stock, &soft);
@@ -397,6 +413,16 @@ impl Relief {
             };
             // Small streams may move aside.
             let free = |c: usize| !hollow[c] && !bed[c].is_finite() && !near[c] && area[c] < 4.0e7;
+            let hill = niches::remnants(seed);
+            let hills = (0..n).filter(|&c| bad[c] > 0.0 && free(c));
+            let hills = hills.map(|c| {
+                let (x, y) = grid.place(c);
+                // Lower towards the streams, which have washed them away.
+                let far = 1.0 - (area[c] as f64 / 4.0e7).sqrt();
+                (c as u32, z[c] + bad[c] as f64 * far * hill(x, y))
+            });
+            let hills = hills.collect();
+            stand(&mut z, &mut stock, &mut first, hills);
             for mark in [Mark::Dome, Mark::Hollow] {
                 let new = landforms::marks(mark, seed, &grid, &z, spot, free);
                 stand(&mut z, &mut stock, &mut first, new);

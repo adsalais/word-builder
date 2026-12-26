@@ -6,6 +6,7 @@ use crate::dunes::{self, Desert, Sands};
 use crate::flood::basins;
 use crate::grid::{Grid, each};
 use crate::life::{Life, Sky, Traits};
+use crate::niches::{self, Niche, Water};
 use crate::plants;
 use crate::relief::Relief;
 use crate::rivers::{Routes, section};
@@ -13,7 +14,7 @@ use crate::rock;
 use crate::shores;
 use crate::slopes::capacity;
 use crate::towers::{Country, Towers, coastal_rain};
-use crate::wonders::{self, Coast, Lagoons, Verdict};
+use crate::wonders::{self, Coast, Lagoons, PinkLake, Verdict};
 use crate::world::{DT, World, YEAR};
 use crate::zones;
 use rayon::prelude::*;
@@ -176,10 +177,29 @@ impl Atlas {
             blend: blend[c],
             waves: world.waves[c],
         });
+        let mean = each(n, |c| waters.climate.mean(c));
+        let land = niches::Land {
+            seed: world.seed,
+            grid: g,
+            kind: &world.geology.kind,
+            z: &z,
+            flow,
+            pool: &pool,
+            temp: &ground,
+            rain: &mean,
+            maritime: &maritime,
+            lava: &world.fresh,
+            taken: &each(n, |c| world.tables.part[c] > 0.05 || ice[c] > 1.0),
+        };
+        let (niches, brine) = Niche::all(&land);
+        let pink = PinkLake::new(&land, &brine);
+        let mut salts = each(n, |c| if brine[c] { Water::Salt } else { Water::Fresh });
+        pink.cells.iter().for_each(|&c| salts[c] = Water::Pink);
         let traits = each(n, |c| Traits {
             shore: beach[c],
             salt: salt[c],
             swamp: swamps[c],
+            water: salts[c],
         });
         let mut biome = g.each(|i, j| {
             let c = i * g.cols + j;
@@ -207,6 +227,8 @@ impl Atlas {
                 maritime: maritime[c],
                 calm: calm[c],
                 blend: blend[c],
+                water: salts[c],
+                niche: niches[c],
             }
             .biome()
         });
@@ -234,7 +256,6 @@ impl Atlas {
             wind: &wind,
             taken: &each(n, |c| pool[c] || sands.part[c] > 0.0 || part[c] > 0.05),
         });
-        let mean = each(n, |c| waters.climate.mean(c));
         let plants = each(n, |c| {
             if routes.sea[c] || pool[c] {
                 return 0.0;
@@ -318,6 +339,8 @@ impl Atlas {
         out.flag("sea", &routes.sea);
         out.flag("lake", &pool);
         out.flag("dry_bed", &dry_bed);
+        out.flag("salt_lake", &brine);
+        out.real("badlands", &each(n, |c| niches[c].gullies));
         out.flag("river", &river);
         out.real("z", &z);
         out.real("initial", &world.initial);
@@ -386,6 +409,9 @@ impl Atlas {
             let [east, north] = lagoons.at;
             wonders.extend([wonders::LAGOONS as f64, east, north, lagoons.area]);
         }
+        if let Some([east, north]) = pink.verdict.at {
+            wonders.extend([wonders::PINK_LAKE as f64, east, north, pink.area]);
+        }
         for group in &towers.list {
             let [east, north] = group.at;
             wonders.extend([group.kind as f64, east, north, group.area]);
@@ -394,6 +420,7 @@ impl Atlas {
         let mut out_of_place: Vec<u8> = towers
             .verdicts
             .iter()
+            .chain([&pink.verdict])
             .filter(|v| v.at.is_none())
             .map(|v| v.kind)
             .collect();
@@ -492,9 +519,11 @@ impl Atlas {
                 grid: *g,
                 sky,
                 traits,
+                niches,
                 oases: springs,
                 sands,
                 lagoons,
+                pink,
                 towers,
             },
         }
@@ -513,7 +542,8 @@ impl Atlas {
             at: (lagoons.area > 0.0).then_some(lagoons.at),
             fits: Vec::new(),
         };
-        let all = std::iter::once(&first).chain(&life.towers.verdicts);
+        let all = [&first, &life.pink.verdict].into_iter();
+        let all = all.chain(&life.towers.verdicts);
         lines.extend(all.map(|v| v.to_string()));
         // Those of the fine relief.
         for kind in [wonders::FALL, wonders::BLUE_HOLE] {

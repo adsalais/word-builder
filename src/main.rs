@@ -79,7 +79,7 @@ fn main() {
     let picture = out.with_extension("png");
 
     if fine > 0 {
-        let mut relief = Relief::new(&world, fine, &atlas.life.towers);
+        let mut relief = Relief::new(&world, fine, &atlas.life);
         drop(world);
         dunes::raise(&atlas.life, &mut relief);
         wonders::raise(&atlas.life, &mut relief);

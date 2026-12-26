@@ -1,12 +1,17 @@
 //! What decides the biomes, kept from the simulation so that the fine relief can
 //! find its own.
 
-use crate::biomes::{BEACH, COLD_DESERT, CORAL_REEF, HOT_DESERT, Place, SAND_SEA};
+use crate::beaches::smooth;
+use crate::biomes::{BEACH, COLD_DESERT, CORAL_REEF, HOT_DESERT, KELP_FOREST, Place, SAND_SEA};
 use crate::dunes::Sands;
-use crate::grid::{Grid, each};
+use crate::flood::basins;
+use crate::grid::{Grid, each, ramp};
+use crate::niches::{Niche, Water};
+use crate::noise::Noise;
+use crate::reefs;
 use crate::relief::{Lens, Relief};
 use crate::towers::Towers;
-use crate::wonders::{self, Lagoons};
+use crate::wonders::{self, Lagoons, PinkLake};
 use crate::zones;
 
 /// What changes slowly from place to place.
@@ -33,6 +38,7 @@ pub struct Traits {
     pub shore: bool,
     pub salt: bool,
     pub swamp: bool,
+    pub water: Water,
 }
 
 pub struct Life {
@@ -40,10 +46,12 @@ pub struct Life {
     pub grid: Grid,
     pub sky: Vec<Sky>,
     pub traits: Vec<Traits>,
+    pub niches: Vec<Niche>,
     /// Oases: east, north and radius in metres.
     pub oases: Vec<[f64; 3]>,
     pub sands: Sands,
     pub lagoons: Lagoons,
+    pub pink: PinkLake,
     pub towers: Towers,
 }
 
@@ -82,12 +90,37 @@ impl Life {
             }
         }
         let lens = Lens::new(&self.grid, *grid, self.seed);
+        // A lake is salt as a whole. Its shores differ a little on the two maps.
+        let mut water = vec![Water::Fresh; n];
+        for lake in basins(grid, &each(n, |c| relief.water[c] > LAKE)) {
+            let count = |kind: Water| {
+                let same = |c: &&usize| self.traits[lens.cell(lens.at(**c))].water == kind;
+                lake.iter().filter(same).count()
+            };
+            let (salt, pink) = (count(Water::Salt), count(Water::Pink));
+            if 2 * (salt + pink) > lake.len() {
+                let kind = if pink > salt {
+                    Water::Pink
+                } else {
+                    Water::Salt
+                };
+                lake.into_iter().for_each(|c| water[c] = kind);
+            }
+        }
+        let kelp = self.kelp(relief, &lens);
+        // Lava runs down the low ground, in tongues.
+        let wide = smooth(grid, |c| relief.z[c].max(0.0), 1000.0, 1600.0);
+        let tongues = [(317, 5200.0), (318, 1700.0)].map(|(k, w)| Noise::new(self.seed, k, w));
+
         each(n, |c| {
             if relief.sea[c] && relief.reefs.part.get(c).is_some_and(|v| *v > 0) {
                 return CORAL_REEF;
             }
             if relief.beach[c] {
                 return BEACH;
+            }
+            if kelp[c] {
+                return KELP_FOREST;
             }
             let at = lens.at(c);
             let near = |k: usize| {
@@ -110,7 +143,16 @@ impl Life {
                 calm,
                 blend,
             ] = self.grid.between(near, at);
-            let Traits { shore, salt, swamp } = self.traits[lens.cell(at)];
+            let Traits {
+                shore, salt, swamp, ..
+            } = self.traits[lens.cell(at)];
+            let mut niche = Niche::from(self.grid.between(|k| self.niches[k].values(), at));
+            if niche.lava > 0.5 {
+                let (x, y) = grid.place(c);
+                let low = ((wide[c] as f64 - relief.z[c]) / 45.0).clamp(-0.6, 0.8);
+                let luck = 0.9 * tongues[0].at(x, y) + 0.5 * tongues[1].at(x, y);
+                niche.lava *= (0.75 + low + luck).max(0.0);
+            }
             // A dune has the climate of the ground under it.
             let z = relief.z[c] - relief.sand[c];
             let icy = relief.ice[c] > ICE;
@@ -134,6 +176,8 @@ impl Life {
                 maritime,
                 calm,
                 blend,
+                water: water[c],
+                niche,
             }
             .biome();
             if relief.sand[c] > SAND && [HOT_DESERT, COLD_DESERT].contains(&biome) {
@@ -145,6 +189,27 @@ impl Life {
             } else {
                 biome
             }
+        })
+    }
+
+    /// Forests of kelp: on the rocky floor of cold and lively water, where light
+    /// still falls.
+    fn kelp(&self, relief: &Relief, lens: &Lens) -> Vec<bool> {
+        let grid = &relief.grid;
+        let [stretch, gaps] =
+            [(315, 21000.0), (316, 2600.0)].map(|(key, w)| Noise::new(self.seed, key, w));
+        let mud = reefs::mud(relief);
+        let shore = reefs::way(grid, |c| !relief.sea[c]);
+        each(grid.cells(), |c| {
+            if !relief.sea[c] || !(-32.0..-3.0).contains(&relief.z[c]) || shore[c] > 5000.0 {
+                return false;
+            }
+            let near = |k: usize| [self.sky[k].temp, self.sky[k].waves, self.niches[k].rocky];
+            let [temp, waves, rocky] = self.grid.between(near, lens.at(c));
+            let cold = ramp((temp - 3.0) / 2.0) * ramp((16.5 - temp) / 2.0);
+            let floor = rocky * ramp((waves - 0.05) / 0.1) * (1.0 - mud[c] as f64);
+            let (x, y) = grid.place(c);
+            cold * floor + 0.9 * stretch.at(x, y) + 0.45 * gaps.at(x, y) > 0.95
         })
     }
 }

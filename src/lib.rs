@@ -18,6 +18,7 @@ pub mod ice;
 pub mod lakes;
 pub mod landforms;
 pub mod life;
+pub mod niches;
 pub mod noise;
 pub mod picture;
 pub mod plants;

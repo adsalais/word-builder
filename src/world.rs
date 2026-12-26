@@ -127,6 +127,8 @@ pub struct World {
     /// Epoch of the last strong uplift.
     pub last: Vec<u16>,
     pub lava: Vec<f64>,
+    /// What plants have not yet covered of it.
+    pub fresh: Vec<f64>,
     pub wave_cut: Vec<f64>,
     pub river_cut: Vec<f64>,
     pub deposits: Vec<f64>,
@@ -249,6 +251,7 @@ impl World {
             uplift: zero(),
             last: vec![0; n],
             lava: zero(),
+            fresh: zero(),
             wave_cut: zero(),
             river_cut: zero(),
             deposits: zero(),
@@ -498,6 +501,9 @@ impl World {
     }
 
     fn erupt(&mut self) {
+        /// Part of the fresh lava that is still bare after an epoch.
+        const BARE: f64 = 0.45;
+        update(&mut self.fresh, |_, v| *v *= BARE);
         let k = self.epoch;
         let active = (0..self.vents.len()).filter(|i| [1, 2].contains(&((k + 3 * i) % 11)));
         let mut pulse = vec![0.0; self.z.len()];
@@ -552,6 +558,7 @@ impl World {
         self.beds.erupt(k as u16, &mut self.stock, &lava, &hot);
         add(&mut self.z, &lava);
         add(&mut self.lava, &lava);
+        add(&mut self.fresh, &lava);
         update(&mut self.weathered, |c, v| *v *= (-lava[c] / 2.0).exp());
     }
 

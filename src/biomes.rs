@@ -1,6 +1,7 @@
 //! What grows where: biomes from climate, ground and water, and rare oases.
 
 use crate::grid::{AROUND, Grid};
+use crate::niches::{Niche, Water};
 use crate::random::Random;
 use crate::zones;
 
@@ -41,9 +42,25 @@ pub const SAND_SEA: u8 = 24;
 pub const WHITE_DUNES: u8 = 25;
 pub const CORAL_REEF: u8 = 26;
 pub const BEACH: u8 = 27;
+pub const BADLANDS: u8 = 28;
+pub const MOOR: u8 = 29;
+pub const CLOUD_FOREST: u8 = 30;
+pub const HIGH_MOOR: u8 = 31;
+pub const LAVA_FIELD: u8 = 32;
+pub const FOG_DESERT: u8 = 33;
+pub const GIANT_FOREST: u8 = 34;
+pub const SALT_LAKE: u8 = 35;
+pub const KELP_FOREST: u8 = 36;
+pub const PINK_LAKE: u8 = 37;
+
+/// Biomes that are open water on land.
+pub const LAKES: [u8; 3] = [LAKE, SALT_LAKE, PINK_LAKE];
+
+/// Biomes that lie under the sea or on it.
+pub const AT_SEA: [u8; 4] = [OCEAN, SEA_ICE, CORAL_REEF, KELP_FOREST];
 
 /// Append only. The index is stored in the atlas.
-pub const BIOMES: [Biome; 28] = [
+pub const BIOMES: [Biome; 38] = [
     biome("ocean", [19, 59, 86]),
     biome("lake", [59, 164, 203]),
     biome("ice", [238, 246, 250]),
@@ -72,6 +89,16 @@ pub const BIOMES: [Biome; 28] = [
     biome("lagoon dunes", [250, 240, 228]),
     biome("coral reef", [255, 142, 124]),
     biome("sand beach", [255, 246, 196]),
+    biome("badlands", [198, 104, 92]),
+    biome("moor and peat bog", [136, 98, 120]),
+    biome("cloud forest", [98, 172, 146]),
+    biome("tropical high moor", [178, 194, 136]),
+    biome("lava field", [62, 54, 60]),
+    biome("fog desert", [206, 208, 204]),
+    biome("giant tree forest", [16, 70, 74]),
+    biome("salt lake", [146, 212, 200]),
+    biome("kelp forest", [118, 122, 44]),
+    biome("pink lake", [236, 128, 170]),
 ];
 
 /// One cell as the plants see it.
@@ -107,6 +134,8 @@ pub struct Place {
     pub calm: f64,
     /// A small noise that interlaces neighbouring biomes at their border.
     pub blend: f64,
+    pub water: Water,
+    pub niche: Niche,
 }
 
 impl Place {
@@ -139,13 +168,29 @@ impl Place {
             };
         }
         if self.lake {
-            return LAKE;
+            return match self.water {
+                Water::Fresh => LAKE,
+                Water::Salt => SALT_LAKE,
+                Water::Pink => PINK_LAKE,
+            };
         }
         if self.glacier {
             return GLACIER;
         }
         if self.ice > 20.0 || warm < 0.0 || lat < 40.0 && temp < 0.5 {
             return ICE;
+        }
+        let Niche {
+            fog,
+            grove,
+            lava,
+            gullies,
+            brine,
+            ..
+        } = self.niche;
+        // Plants are quick to come back where it rains.
+        if lava > 5.0 * (0.5 + wet.min(2.0)) {
+            return LAVA_FIELD;
         }
         // The tide reaches far into the flat land of a delta.
         let tidal = self.shore && z < 12.0 || self.slope < 0.002 && z < 5.0;
@@ -159,7 +204,7 @@ impl Place {
         }
         // A lake waters a belt around it.
         let belt = self.lakeside + 0.3 * blend > 0.5 && self.slope < 0.04;
-        if belt && wet < 0.75 && warm > 12.0 && !self.salt {
+        if belt && wet < 0.75 && warm > 12.0 && !self.salt && brine < 0.5 {
             return FERTILE_VALLEY;
         }
         // A river from wetter mountains keeps a green strip through dry country.
@@ -170,9 +215,25 @@ impl Place {
         if self.salt && dry && temp > 4.0 {
             return SALT_FLAT;
         }
+        if gullies > 0.5 && wet < 0.75 {
+            return BADLANDS;
+        }
         let flat = self.slope < 0.004 && z < 250.0;
         if flat && self.stage > 0.8 && wet > 0.75 && warm > 9.0 {
-            return WETLAND;
+            // The marshes of the north are cool enough for peat.
+            return if lat + 8.0 * blend > 47.0 {
+                MOOR
+            } else {
+                WETLAND
+            };
+        }
+        // Mountains of the tropics have no winter. Clouds hang on their flanks, and
+        // above the trees grow giant herbs and tussocks.
+        if lat + 8.0 * blend < 30.0 && z > 600.0 && wet > 0.75 && cold > -1.0 && temp < 19.0 {
+            if temp + 1.5 * blend < 10.5 {
+                return HIGH_MOOR;
+            }
+            return CLOUD_FOREST;
         }
         // Cold limits follow the warmest season, as the tree line does.
         if warm < 11.5 {
@@ -193,8 +254,15 @@ impl Place {
                 return MEDITERRANEAN;
             }
         }
+        if desert && fog + 0.6 * blend > 0.5 && z < 600.0 && temp > 10.0 {
+            return FOG_DESERT;
+        }
         if desert {
-            return if temp > 17.0 { HOT_DESERT } else { COLD_DESERT };
+            return if temp + 5.0 * blend > 17.0 {
+                HOT_DESERT
+            } else {
+                COLD_DESERT
+            };
         }
         // Savanna thins out to thorn bushes on sand before the desert.
         if temp > 17.0 && wet < 0.36 {
@@ -215,7 +283,9 @@ impl Place {
             SAVANNA
         } else if wet < 0.56 && coastal < 0.3 {
             STEPPE
-        } else if total > 1.35 {
+        } else if grove + 0.8 * blend > 0.5 && total > 0.9 && cold > 2.0 && z < 700.0 {
+            GIANT_FOREST
+        } else if total * blend.exp() > 1.35 {
             TEMPERATE_RAINFOREST
         } else {
             TEMPERATE_FOREST
@@ -316,6 +386,15 @@ mod tests {
         maritime: 0.5,
         calm: 0.5,
         blend: 0.0,
+        water: Water::Fresh,
+        niche: Niche {
+            fog: 0.0,
+            grove: 0.0,
+            lava: 0.0,
+            gullies: 0.0,
+            brine: 0.0,
+            rocky: 0.0,
+        },
     };
 
     #[test]
@@ -424,5 +503,92 @@ mod tests {
             .biome(),
             TUNDRA
         );
+    }
+
+    #[test]
+    fn niches_hold_the_rarer_biomes() {
+        let niche = Niche::default();
+        let hot = Place {
+            temp: 24.0,
+            lat: 22.0,
+            rain: [0.2; 2],
+            ..PLAIN
+        };
+        let fog = Niche { fog: 1.0, ..niche };
+        assert_eq!(Place { niche: fog, ..hot }.biome(), FOG_DESERT);
+        let gullies = Niche {
+            gullies: 1.0,
+            ..niche
+        };
+        assert_eq!(
+            Place {
+                niche: gullies,
+                rain: [0.6; 2],
+                ..hot
+            }
+            .biome(),
+            BADLANDS
+        );
+        let lake = Place { lake: true, ..hot };
+        assert_eq!(lake.biome(), LAKE);
+        assert_eq!(
+            Place {
+                water: Water::Salt,
+                ..lake
+            }
+            .biome(),
+            SALT_LAKE
+        );
+        // Lava of the same age is still bare in a desert, and green in the rain.
+        let lava = Niche { lava: 6.0, ..niche };
+        assert_eq!(Place { niche: lava, ..hot }.biome(), LAVA_FIELD);
+        assert_ne!(
+            Place {
+                niche: lava,
+                ..PLAIN
+            }
+            .biome(),
+            LAVA_FIELD
+        );
+
+        let coast = Place {
+            temp: 8.0,
+            rain: [1.2; 2],
+            maritime: 0.9,
+            calm: 0.9,
+            lat: 54.0,
+            ..PLAIN
+        };
+        let marsh = Place {
+            stage: 0.9,
+            slope: 0.001,
+            z: 20.0,
+            ..coast
+        };
+        assert_eq!(coast.biome(), TEMPERATE_FOREST);
+        assert_eq!(marsh.biome(), MOOR);
+        assert_eq!(Place { lat: 38.0, ..marsh }.biome(), WETLAND);
+        let grove = Niche {
+            grove: 1.0,
+            ..niche
+        };
+        let mild = Place {
+            temp: 12.0,
+            lat: 42.0,
+            niche: grove,
+            ..coast
+        };
+        assert_eq!(mild.biome(), GIANT_FOREST);
+
+        let mountain = |temp, z| Place {
+            temp,
+            z,
+            lat: 8.0,
+            rain: [1.8; 2],
+            ..PLAIN
+        };
+        assert_eq!(mountain(15.0, 1500.0).biome(), CLOUD_FOREST);
+        assert_eq!(mountain(7.0, 2100.0).biome(), HIGH_MOOR);
+        assert_eq!(mountain(24.0, 300.0).biome(), RAINFOREST);
     }
 }
