@@ -18,6 +18,8 @@ use std::ops::Range;
 /// Annual mean of the water in which reefs begin to grow, and where they thrive.
 const COOL: f64 = 20.5;
 const WARM: f64 = 23.0;
+/// Share of the map, from the south, where corals live.
+const SOUTH: f64 = 0.25;
 /// Depth of the foot of a reef, where the light ends.
 const LIGHT: f64 = 45.0;
 
@@ -105,7 +107,7 @@ pub fn chain(seed: u64, grid: &Grid, continent: &mut Continent, lat: &[f64]) -> 
         }
         let index = |v: f64| (v / wide.h) as usize + wide.pad;
         let c = index(y) * wide.cols + index(x);
-        if zones::sea_level(lat[c], 0.0) < WARM {
+        if zones::sea_level(lat[c], 0.0) < WARM || y + bank > (SOUTH - 0.02) * north {
             return -1.0;
         }
         (land[c] as f64 - bank - CLEAR).min(30000.0)
@@ -231,7 +233,7 @@ pub fn raise(life: &Life, relief: &mut Relief) {
     // Without its roughness, or each bump would have its reef.
     let floor = smooth(&grid, |c| relief.z[c].clamp(-160.0, 4.0), 1000.0, 1100.0);
     let noise = |key, width| Noise::new(life.seed, key, width);
-    let home = home(life.seed);
+    let home = home(life.seed, &grid);
     let [light, bodies, passes, islets, heads] = [
         (243, 7000.0),
         (245, 3000.0),
@@ -262,8 +264,8 @@ pub fn raise(life: &Life, relief: &mut Relief) {
         let (x, y) = grid.place(c);
         // Whole stretches of coast have none. Far from land the water is clear.
         let far = ramp((shore[c] as f64 - 5000.0) / 5000.0);
-        let luck = home(x, y);
-        (warm * (1.0 - mud[c] as f64) * (far + (1.0 - far) * luck)) as f32
+        let (luck, south) = home(x, y);
+        (warm * south * (1.0 - mud[c] as f64) * (far + (1.0 - far) * luck)) as f32
     });
 
     // The reef itself, one to three cells wide.
@@ -334,13 +336,20 @@ pub fn raise(life: &Life, relief: &mut Relief) {
     relief.reefs.hole = blue_hole(relief, &islands.inside, &near);
 }
 
-/// Stretches of coast where coral is more or less at home.
-fn home(seed: u64) -> impl Fn(f64, f64) -> f64 + Sync {
+/// Stretches of coast where coral is more or less at home, and how far they are
+/// inside the south of the map. Both from 0 to 1.
+fn home(seed: u64, grid: &Grid) -> impl Fn(f64, f64) -> (f64, f64) + Sync {
     let broad = Noise::new(seed, 244, 30000.0);
-    move |x, y| ramp(0.55 + 0.9 * broad.at(x, y))
+    let north = (grid.rows - 2 * grid.pad) as f64 * grid.h;
+    move |x, y| {
+        let luck = broad.at(x, y);
+        let edge = SOUTH - 0.02 * ramp(0.5 - luck);
+        (ramp(0.55 + 0.9 * luck), ramp((edge - y / north) / 0.03))
+    }
 }
 
-fn warmth(temp: f64) -> f64 {
+/// How warm water of this temperature is for corals, from 0 to 1.
+pub fn warmth(temp: f64) -> f64 {
     ramp((temp - COOL) / (WARM - COOL))
 }
 
@@ -351,13 +360,14 @@ pub fn guard(
     shore: impl Fn(usize) -> bool + Sync + Send,
     temp: &[f64],
 ) -> Vec<f32> {
-    let home = home(seed);
+    let home = home(seed, grid);
     each(grid.cells(), |c| {
         if !shore(c) || temp[c] <= COOL {
             return 0.0;
         }
         let (x, y) = grid.place(c);
-        (warmth(temp[c]) * home(x, y)) as f32
+        let (luck, south) = home(x, y);
+        (warmth(temp[c]) * luck * south) as f32
     })
 }
 
@@ -511,6 +521,7 @@ mod tests {
             .unwrap();
         assert!(world.z[peak] > 300.0 && chain.vent.is_some());
         assert!(zones::sea_level(world.lat[peak], 0.0) >= WARM - 1.0);
+        assert!(grid.place(peak).1 < SOUTH * 1280000.0);
         // Coral follows the sea there, and nowhere on the mainland.
         assert_eq!(chain.coral(peak, 5.0, 900.0, -900.0), 5.0);
         assert!(chain.coral(peak, 5.0, -37.0, 60.0) > 10.0);

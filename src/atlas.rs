@@ -310,6 +310,8 @@ impl Atlas {
         out.byte("dunes", &each(n, |c| sands.kind(c)));
         out.real("sand", &each(n, |c| sands.depth(c) + lagoons.depth(c)));
         out.byte("lithology", &world.rock);
+        out.byte("country", &world.geology.kind);
+        out.real("strata", &world.geology.warp);
         out.byte("cover_type", &cover);
         let weathered = each(n, |c| (world.weathered[c] * 255.0).round_ties_even() as u8);
         out.byte("alteration", &weathered);
@@ -476,7 +478,7 @@ impl Atlas {
             ("beds_version", 1),
             ("motion_version", 1),
             ("material_version", 1),
-            ("strata_version", 1),
+            ("strata_version", 2),
         ] {
             out.put(name, vec![], whole(v));
         }

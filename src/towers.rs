@@ -462,7 +462,7 @@ impl Towers {
 }
 
 /// Highest value within `wide` cells, in a square.
-fn highest(v: &[f64], cols: usize, wide: usize) -> Vec<f64> {
+pub fn highest(v: &[f64], cols: usize, wide: usize) -> Vec<f64> {
     let rows = v.len() / cols;
     let row = each(v.len(), |c| {
         let (i, j) = (c / cols, c % cols);

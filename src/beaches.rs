@@ -27,23 +27,30 @@ pub fn smooth(
     })
 }
 
-/// How much each shore is the bottom of a bay, from 0 to 1: land lies around it on
-/// most sides.
-pub fn bays(grid: &Grid, sea: &[bool]) -> Vec<f32> {
-    let land = smooth(grid, |c| if sea[c] { 0.0 } else { 1.0 }, 2000.0, 5000.0);
-    each(land.len(), |c| ramp((land[c] as f64 - 0.57) / 0.09) as f32)
+/// Share of land around each cell. High at the bottom of a bay, low on a cape.
+pub fn embrace(grid: &Grid, sea: &[bool]) -> Vec<f32> {
+    smooth(grid, |c| if sea[c] { 0.0 } else { 1.0 }, 2000.0, 5000.0)
 }
 
-/// The same for the coves that only the fine relief shows.
+/// How much a shore with this share of land around is the bottom of a bay.
+pub fn bay(land: f32) -> f64 {
+    ramp((land as f64 - 0.57) / 0.09)
+}
+
+fn cape(land: f32) -> f64 {
+    ramp((0.54 - land as f64) / 0.16)
+}
+
+/// How much each shore is the bottom of a cove, that only the fine relief shows.
 fn coves(grid: &Grid, sea: &[bool]) -> Vec<f32> {
     let land = smooth(grid, |c| if sea[c] { 0.0 } else { 1.0 }, 500.0, 1500.0);
     each(land.len(), |c| ramp((land[c] as f64 - 0.57) / 0.1) as f32)
 }
 
-/// What the sand of a `bay` and the `coral` before a shore leave of the wear by
-/// waves.
-pub fn shelter(bay: f64, coral: f64) -> f64 {
-    (1.0 - 0.6 * bay) * (1.0 - 0.5 * coral)
+/// What the shape of the shore and the `coral` before it make of the wear by waves:
+/// they turn towards the capes, and sand protects the bays.
+pub fn exposure(land: f32, coral: f64) -> f64 {
+    (1.0 - 0.7 * bay(land)) * (1.0 + 0.7 * cape(land)) * (1.0 - 0.5 * coral)
 }
 
 /// Lay the beaches on the fine relief.
@@ -55,7 +62,7 @@ pub fn lay(life: &Life, relief: &mut Relief) {
     let grid = relief.grid;
     let sea = &relief.sea;
     let lens = Lens::new(&life.grid, grid, life.seed);
-    let (bay, cove) = (bays(&grid, sea), coves(&grid, sea));
+    let (land, cove) = (embrace(&grid, sea), coves(&grid, sea));
     let mud = reefs::mud(relief);
     let shore = way(&grid, |c| sea[c]);
     let coral = way(&grid, |c| relief.reefs.part[c] == 1);
@@ -69,7 +76,7 @@ pub fn lay(life: &Life, relief: &mut Relief) {
             return true;
         }
         let (x, y) = grid.place(c);
-        let hollow = (bay[c] as f64).max(0.9 * cove[c] as f64);
+        let hollow = bay(land[c]).max(0.9 * cove[c] as f64);
         let bare = relief.water[c] == 0.0 && relief.ice[c] == 0.0 && relief.flow[c] < 1.0;
         if sea[c] || !bare || relief.z[c] > HIGH || shore[c] as f64 > wide(hollow, x, y) {
             return false;
@@ -132,10 +139,10 @@ mod tests {
                 40
             }
         });
-        let bays = bays(&grid, &sea);
-        let at = |i: usize, j: usize| bays[i * 80 + j];
-        assert!(at(21, 52) > 0.9, "{}", at(21, 52));
-        assert!(at(55, 28) < 0.05 && at(70, 40) < 0.3);
-        assert!(shelter(1.0, 1.0) < 0.3 && shelter(0.0, 0.0) == 1.0);
+        let land = embrace(&grid, &sea);
+        let (bottom, head) = (land[21 * 80 + 52], land[55 * 80 + 28]);
+        assert!(bay(bottom) > 0.9 && bay(head) < 0.05);
+        assert!(bay(land[70 * 80 + 40]) < 0.3);
+        assert!(exposure(head, 0.0) > 4.0 * exposure(bottom, 0.0));
     }
 }
