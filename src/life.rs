@@ -1,9 +1,11 @@
 //! What decides the biomes, kept from the simulation so that the fine relief can
 //! find its own.
 
-use crate::biomes::Place;
+use crate::biomes::{COLD_DESERT, HOT_DESERT, Place, SAND_SEA};
+use crate::dunes::Sands;
 use crate::grid::{Grid, each};
 use crate::relief::{Lens, Relief};
+use crate::wonders::{self, Lagoons};
 use crate::zones;
 
 /// What changes slowly from place to place.
@@ -37,6 +39,8 @@ pub struct Life {
     pub traits: Vec<Traits>,
     /// Oases: east, north and radius in metres.
     pub oases: Vec<[f64; 3]>,
+    pub sands: Sands,
+    pub lagoons: Lagoons,
 }
 
 impl Life {
@@ -45,6 +49,8 @@ impl Life {
         /// Least depth of a lake, and of ice, in metres.
         const LAKE: f64 = 0.5;
         const ICE: f64 = 5.0;
+        /// Least sand of a sand sea.
+        const SAND: f64 = 2.0;
         /// Way from a river that its water reaches, from a big one and from any.
         const WIDE: f64 = 2000.0;
         const NARROW: f64 = 500.0;
@@ -95,9 +101,10 @@ impl Life {
                 blend,
             ] = self.grid.between(near, at);
             let Traits { shore, salt, swamp } = self.traits[lens.cell(at)];
-            let z = relief.z[c];
+            // A dune has the climate of the ground under it.
+            let z = relief.z[c] - relief.sand[c];
             let icy = relief.ice[c] > ICE;
-            Place {
+            let biome = Place {
                 z,
                 slope,
                 sea: relief.sea[c],
@@ -118,7 +125,16 @@ impl Life {
                 calm,
                 blend,
             }
-            .biome()
+            .biome();
+            if relief.sand[c] > SAND && [HOT_DESERT, COLD_DESERT].contains(&biome) {
+                return SAND_SEA;
+            }
+            let part = self.grid.between(|k| [self.lagoons.part[k]], at)[0];
+            if relief.sand[c] > 0.0 {
+                wonders::biome(biome, part)
+            } else {
+                biome
+            }
         })
     }
 }

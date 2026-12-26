@@ -36,6 +36,8 @@ pub struct Relief {
     pub ice: Vec<f64>,
     /// Whether that ice flows down a valley.
     pub glacier: Vec<bool>,
+    /// Depth of the sand of the dunes, part of the sediment. `dunes::raise` lays it.
+    pub sand: Vec<f64>,
 
     /// Water running through each cell, in m3/s.
     pub flow: Vec<f64>,
@@ -364,6 +366,8 @@ impl Relief {
             grid,
             z,
             sediment: stock,
+            sand: vec![0.0; n],
+
             rock,
             water: depth,
             glacier: each(n, |c| tongue[c] > 0.0 && tongue[c] >= ice[c] as f32),

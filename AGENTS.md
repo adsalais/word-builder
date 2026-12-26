@@ -14,6 +14,9 @@ Diverse and surprising landscapes matter more than physical accuracy.
   `life.rs` finds the biomes of the fine relief.
   `shores.rs` gives lakes their deltas and swamps, and spreads the air of the
   sea and the lakes over the land, once the epochs are over.
+  `dunes.rs` finds where the wind gathers the sand of the deserts, and lays the
+  dunes on the fine relief.
+  `wonders.rs` places the natural wonders.
 - `worlds/`: atlases and pictures made by the Rust version, not in git.
 - `experiments/`: the Python prototype the Rust was ported from. It is kept but
   no longer updated: the Rust has moved on, and the same seed gives another
@@ -66,8 +69,28 @@ ground, which `z` leaves out: add them to draw the surface. A glacier that ends
 in the sea stands on ground just above it. The layer `fjords` lists the highland
 coasts: east, north and radius in metres.
 
+Sand seas are rare: about 1% of the land. The relief only holds their sand
+mountains, a few kilometres wide. `dunes` tells the local terrain what to add: 1
+crescents on bare ground, 2 smaller dunes among mountains that stand apart, 3
+the same among massifs. `Shapes::dunes` draws the mountains with all their
+smaller dunes. `sand` and `fine_sand` are the depth of the sand, already part of
+the height and the sediment. `wind` is where the main wind blows to, east then
+north, shorter where it is less steady. The layer `sand_seas` lists them: east,
+north, area in km2, wind (two numbers) and kind.
+
 The processes were tuned at 2 km. What moves by a number of cells or passes
 must scale with `Grid::detail`, or a finer grid weakens it.
+
+## Natural wonders
+
+A natural wonder is a feature that happens once in the world. Each one looks for
+the best place that its nature allows, and a world without any such place goes
+without it. The layer `wonders` lists them: kind, east, north and area in km2.
+
+1. Lagoon dunes, after the Lençóis Maranhenses in Brazil: about 300 km2 of white
+   dunes under 40 m, on a hot coast with one rainy season, down the wind of the
+   mouth of a river. The lagoons of `fine_water` are those of the end of the
+   rains. Most dry out before the next ones.
 
 ## Testing
 

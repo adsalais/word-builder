@@ -1,7 +1,8 @@
 //! The finished world as named layers, saved in the `.npz` format of numpy.
 
 use crate::beds::Export;
-use crate::biomes::{Place, oases, shore};
+use crate::biomes::{COLD_DESERT, HOT_DESERT, Place, SAND_SEA, oases, shore};
+use crate::dunes::{self, Desert, Sands};
 use crate::flood::basins;
 use crate::grid::{Grid, each};
 use crate::life::{Life, Sky, Traits};
@@ -10,6 +11,7 @@ use crate::rivers::{Routes, section};
 use crate::rock;
 use crate::shores;
 use crate::slopes::capacity;
+use crate::wonders::{self, Coast, Lagoons};
 use crate::world::{DT, World, YEAR};
 use crate::zones;
 use rayon::prelude::*;
@@ -174,7 +176,7 @@ impl Atlas {
             salt: salt[c],
             swamp: swamps[c],
         });
-        let biome = g.each(|i, j| {
+        let mut biome = g.each(|i, j| {
             let c = i * g.cols + j;
             let sides = reach.iter().filter(|(y, x)| y.abs() + x.abs() <= wide);
             Place {
@@ -203,7 +205,34 @@ impl Atlas {
             }
             .biome()
         });
+        let wind = dunes::winds(world.seed, g, &world.lat);
+        let sands = Sands::new(&Desert {
+            seed: world.seed,
+            grid: g,
+            dry: &each(n, |c| [HOT_DESERT, COLD_DESERT].contains(&biome[c])),
+            z: &z,
+            flow,
+            sediment: &sediment,
+            bed: &dry_bed,
+            tables: &world.tables.part,
+            wind: &wind,
+        });
+        let part = &world.tables.part;
+        let lagoons = Lagoons::new(&Coast {
+            seed: world.seed,
+            grid: g,
+            z: &z,
+            flow,
+            temp: &ground,
+            rain: &waters.climate.rain,
+            maritime: &maritime,
+            wind: &wind,
+            taken: &each(n, |c| pool[c] || sands.part[c] > 0.0 || part[c] > 0.05),
+        });
         let cover = each(n, |c| {
+            if sands.part[c] > 0.0 || lagoons.part[c] > 0.0 {
+                return rock::SAND;
+            }
             if sediment[c] < 0.05 {
                 return world.rock[c];
             }
@@ -244,7 +273,16 @@ impl Atlas {
             &out.cut(&stage),
             &out.cut(&river),
         );
+        // The springs rise between the dunes too.
+        crate::grid::update(&mut biome, |c, v| {
+            if sands.part[c] > 0.0 {
+                *v = SAND_SEA;
+            }
+            *v = wonders::biome(*v, lagoons.part[c]);
+        });
         out.byte("biome", &biome);
+        out.byte("dunes", &each(n, |c| sands.kind(c)));
+        out.real("sand", &each(n, |c| sands.depth(c) + lagoons.depth(c)));
         out.byte("lithology", &world.rock);
         out.byte("cover_type", &cover);
         let weathered = each(n, |c| (world.weathered[c] * 255.0).round_ties_even() as u8);
@@ -307,6 +345,35 @@ impl Atlas {
             .flat_map(|r| g.core().map(|c| r[c] as f32))
             .collect();
         out.put("seasons", vec![2, rows, cols], Values::F32(seasons));
+        let blow = (0..2)
+            .flat_map(|k| g.core().map(move |c| (c, k)))
+            .map(|(c, k)| wind[c][k] as f32)
+            .collect();
+        out.put("wind", vec![2, rows, cols], Values::F32(blow));
+        // Kind, centre and area of each natural wonder.
+        let mut wonders = Vec::new();
+        if lagoons.area > 0.0 {
+            let [east, north] = lagoons.at;
+            wonders.extend([wonders::LAGOONS as f64, east, north, lagoons.area]);
+        }
+        out.put("wonders", vec![wonders.len() / 4, 4], Values::F64(wonders));
+        // Centre, area, wind and kind of dunes of each sand sea.
+        let seas = &sands.seas;
+        let list = seas.iter().flat_map(|s| {
+            [
+                s.at[0],
+                s.at[1],
+                s.area,
+                s.wind[0],
+                s.wind[1],
+                s.style as f64,
+            ]
+        });
+        out.put(
+            "sand_seas",
+            vec![seas.len(), 6],
+            Values::F64(list.collect()),
+        );
         out.put(
             "oases",
             vec![springs.len(), 3],
@@ -377,6 +444,8 @@ impl Atlas {
                 sky,
                 traits,
                 oases: springs,
+                sands,
+                lagoons,
             },
         }
     }
@@ -399,6 +468,7 @@ impl Atlas {
         };
         put("fine_z", &shape, metres(relief.z));
         put("fine_sediment", &shape, metres(relief.sediment));
+        put("fine_sand", &shape, metres(relief.sand));
         put("fine_water", &shape, metres(relief.water));
         put("fine_ice", &shape, metres(relief.ice));
         // Trickles are left out. The rest keeps three digits.
