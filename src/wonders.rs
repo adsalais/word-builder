@@ -13,6 +13,54 @@ use crate::zones;
 
 /// Kinds of wonders, as saved in the atlas.
 pub const LAGOONS: u8 = 1;
+pub const TEPUIS: u8 = 2;
+pub const PILLARS: u8 = 3;
+pub const RIVER_TOWERS: u8 = 4;
+pub const DROWNED_TOWERS: u8 = 5;
+/// The highest waterfall.
+pub const FALL: u8 = 6;
+pub const DRUMS: u8 = 7;
+pub const SEA_STACKS: u8 = 8;
+
+/// Names of the kinds, from 1.
+pub const NAMES: [&str; 8] = [
+    "lagoon dunes",
+    "tepuis",
+    "stone pillars",
+    "river towers",
+    "drowned towers",
+    "highest waterfall",
+    "rock drums",
+    "sea stacks",
+];
+
+/// How well the best place for a wonder suits it.
+pub struct Verdict {
+    pub kind: u8,
+    /// East and north, for a wonder that has its place.
+    pub at: Option<[f64; 2]>,
+    /// What it asks of a place, each from 0 to 1.
+    pub fits: Vec<(&'static str, f64)>,
+}
+
+impl std::fmt::Display for Verdict {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let name = NAMES[self.kind as usize - 1];
+        match self.at {
+            Some([x, y]) => write!(f, "{name}: {:.0} km east, {:.0} km north", x / 1e3, y / 1e3)?,
+            None => write!(f, "{name}: left out, no place suits it")?,
+        }
+        if self.fits.is_empty() {
+            return Ok(());
+        }
+        let list: Vec<String> = self
+            .fits
+            .iter()
+            .map(|(name, v)| format!("{name} {v:.2}"))
+            .collect();
+        write!(f, " (best place: {})", list.join(", "))
+    }
+}
 
 /// Dunes with lagoons, in one place of the world: a hot and rainy coast, down the
 /// wind of the mouth of a large river that brings the sand.

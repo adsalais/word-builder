@@ -16,7 +16,9 @@ Diverse and surprising landscapes matter more than physical accuracy.
   sea and the lakes over the land, once the epochs are over.
   `dunes.rs` finds where the wind gathers the sand of the deserts, and lays the
   dunes on the fine relief.
-  `wonders.rs` places the natural wonders.
+  `wonders.rs` names the natural wonders and places the lagoon dunes.
+  `towers.rs` places the wonders made of towers of rock, and the common hills of
+  limestone.
 - `worlds/`: atlases and pictures made by the Rust version, not in git.
 - `experiments/`: the Python prototype the Rust was ported from. It is kept but
   no longer updated: the Rust has moved on, and the same seed gives another
@@ -84,13 +86,36 @@ must scale with `Grid::detail`, or a finer grid weakens it.
 ## Natural wonders
 
 A natural wonder is a feature that happens once in the world. Each one looks for
-the best place that its nature allows, and a world without any such place goes
-without it. The layer `wonders` lists them: kind, east, north and area in km2.
+the best place that its nature allows. It must grow out of the country around it:
+its rock is there already, higher land stands nearby, and its border thins out
+into lower hills. A world without such a place goes without it. The `.txt` beside
+the atlas tells where each wonder is, or what its best place lacked. The layer
+`wonders` lists them: kind, east, north and area in km2. `wonders_left_out` lists
+the kinds that are missing.
 
 1. Lagoon dunes, after the Lençóis Maranhenses in Brazil: about 300 km2 of white
    dunes under 40 m, on a hot coast with one rainy season, down the wind of the
    mouth of a river. The lagoons of `fine_water` are those of the end of the
    rains. Most dry out before the next ones.
+2. Tepuis, after those of Venezuela: tables of quartzite with walls of up to
+   900 m, in a hot and wet land.
+3. Stone pillars, after Zhangjiajie in China: sandstone, in a mild and wet land.
+4. River towers, after Yangshuo in China: limestone, on a warm plain with a river.
+5. Drowned towers, after Ha Long Bay in Vietnam: the same towers in a warm bay.
+6. The highest waterfall. Only on the fine relief, and its area is 0.
+7. Rock drums, after Meteora in Greece: a few huge towers of conglomerate, in a
+   temperate land.
+8. Sea stacks, after the Old Man of Hoy in Scotland: cliffs of 150 m and stacks,
+   on a coast of the north.
+
+2 to 5 and 7 are steps of one story: cracks open in a thick rock and its walls
+move back. They come after the erosion of the fine relief, as rain sinks into
+such rock. Their walls are thinner than its cells, so it holds their mean height.
+`Hills` in `towers.rs` gives their true shape to the local terrain.
+
+`karst` tells how far rain has dissolved bare limestone, from 0 to 1. The layer
+`waterfalls` lists the falls of the fine relief: east, north, height in metres
+and flow in m3/s.
 
 ## Testing
 

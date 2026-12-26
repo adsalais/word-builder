@@ -5,6 +5,7 @@ use crate::biomes::{COLD_DESERT, HOT_DESERT, Place, SAND_SEA};
 use crate::dunes::Sands;
 use crate::grid::{Grid, each};
 use crate::relief::{Lens, Relief};
+use crate::towers::Towers;
 use crate::wonders::{self, Lagoons};
 use crate::zones;
 
@@ -41,6 +42,7 @@ pub struct Life {
     pub oases: Vec<[f64; 3]>,
     pub sands: Sands,
     pub lagoons: Lagoons,
+    pub towers: Towers,
 }
 
 impl Life {

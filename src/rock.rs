@@ -52,9 +52,11 @@ pub const SHALE: u8 = 17;
 pub const CLIFF: u8 = 18;
 pub const CONGLOMERATE: u8 = 19;
 pub const SAND: u8 = 20;
+pub const QUARTZITE: u8 = 21;
+pub const CHALK: u8 = 22;
 
 /// Append only. The index is stored in the atlas.
-pub const KINDS: [Kind; 21] = [
+pub const KINDS: [Kind; 23] = [
     kind("granite", 0.90, 0.09, 0.67, 0.32),
     kind("basalt", 0.86, 0.18, 0.54, 0.42),
     kind("andesite", 0.76, 0.14, 0.73, 0.47),
@@ -76,6 +78,8 @@ pub const KINDS: [Kind; 21] = [
     kind("massive sandstone", 0.80, 0.42, 0.45, 0.30),
     kind("conglomerate", 0.86, 0.30, 0.40, 0.25),
     kind("wind-blown sand", 0.06, 0.70, 0.30, 0.20),
+    kind("quartzite", 0.95, 0.12, 0.35, 0.12),
+    kind("chalk", 0.42, 0.55, 0.80, 0.95),
 ];
 
 /// Ease of wearing, and permeability, of a rock weathered from 0 to 1.

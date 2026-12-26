@@ -11,7 +11,8 @@ use crate::rivers::{Routes, section};
 use crate::rock;
 use crate::shores;
 use crate::slopes::capacity;
-use crate::wonders::{self, Coast, Lagoons};
+use crate::towers::{Country, Towers, coastal_rain};
+use crate::wonders::{self, Coast, Lagoons, Verdict};
 use crate::world::{DT, World, YEAR};
 use crate::zones;
 use rayon::prelude::*;
@@ -160,10 +161,12 @@ impl Atlas {
             .flat_map(|y| (-wide..=wide).map(move |x| (y, x)))
             .collect();
         let blend = each(n, |c| 0.28 * blend[0][c] + 0.16 * blend[1][c]);
+        // Islands may rise from the sea on the fine relief.
+        let falls = [0, 1].map(|k| coastal_rain(g, &routes.sea, &rain[k]));
         let sky = each(n, |c| Sky {
             temp: temp[c],
             lat: world.lat[c],
-            rain: [rain[0][c], rain[1][c]],
+            rain: [falls[0][c], falls[1][c]],
             stage: stage[c],
             slope: slope[c].0.hypot(slope[c].1),
             lakeside: air.near[c],
@@ -228,6 +231,21 @@ impl Atlas {
             maritime: &maritime,
             wind: &wind,
             taken: &each(n, |c| pool[c] || sands.part[c] > 0.0 || part[c] > 0.05),
+        });
+        let mean = each(n, |c| waters.climate.mean(c));
+        let towers = Towers::new(&Country {
+            seed: world.seed,
+            grid: g,
+            z: &z,
+            sea: &routes.sea,
+            q: &flow.q,
+            temp: &ground,
+            rain: &mean,
+            rock: &world.rock,
+            sediment: &sediment,
+            taken: &each(n, |c| {
+                pool[c] || sands.part[c] > 0.0 || part[c] > 0.05 || lagoons.part[c] > 0.0
+            }),
         });
         let cover = each(n, |c| {
             if sands.part[c] > 0.0 || lagoons.part[c] > 0.0 {
@@ -296,6 +314,7 @@ impl Atlas {
         out.real("temperature", &ground);
         out.real("latitude", &world.lat);
         out.real("folds", &each(n, |c| world.all_folds(c)));
+        out.real("karst", &towers.karst);
         out.real("rain", &each(n, |c| waters.climate.mean(c)));
         out.real("water", stored);
         out.real("q", &flow.q);
@@ -356,6 +375,25 @@ impl Atlas {
             let [east, north] = lagoons.at;
             wonders.extend([wonders::LAGOONS as f64, east, north, lagoons.area]);
         }
+        for group in &towers.list {
+            let [east, north] = group.at;
+            wonders.extend([group.kind as f64, east, north, group.area]);
+        }
+        // Kinds that found no place.
+        let mut out_of_place: Vec<u8> = towers
+            .verdicts
+            .iter()
+            .filter(|v| v.at.is_none())
+            .map(|v| v.kind)
+            .collect();
+        if lagoons.area == 0.0 {
+            out_of_place.push(wonders::LAGOONS);
+        }
+        out.put(
+            "wonders_left_out",
+            vec![out_of_place.len()],
+            Values::U8(out_of_place),
+        );
         out.put("wonders", vec![wonders.len() / 4, 4], Values::F64(wonders));
         // Centre, area, wind and kind of dunes of each sand sea.
         let seas = &sands.seas;
@@ -446,14 +484,55 @@ impl Atlas {
                 oases: springs,
                 sands,
                 lagoons,
+                towers,
             },
         }
+    }
+
+    /// Where the natural wonders are, and why some are missing.
+    pub fn log(&self) -> String {
+        let life = &self.life;
+        let mut lines = vec![
+            format!("Natural wonders of world {}", life.seed),
+            String::new(),
+        ];
+        let lagoons = &life.lagoons;
+        let first = Verdict {
+            kind: wonders::LAGOONS,
+            at: (lagoons.area > 0.0).then_some(lagoons.at),
+            fits: Vec::new(),
+        };
+        let all = std::iter::once(&first).chain(&life.towers.verdicts);
+        lines.extend(all.map(|v| v.to_string()));
+        if let Values::F64(list) = self.layer("wonders")
+            && let Some(fall) = list.chunks(4).find(|w| w[0] == wonders::FALL as f64)
+        {
+            let fall = Verdict {
+                kind: wonders::FALL,
+                at: Some([fall[1], fall[2]]),
+                fits: Vec::new(),
+            };
+            lines.push(fall.to_string());
+        }
+        lines.push(String::new());
+        lines.join("\n")
     }
 
     /// Add the fine relief and its biomes, without their padding.
     pub fn refine(&mut self, relief: Relief, biome: &[u8]) {
         let g = relief.grid;
         let shape = vec![g.rows - 2 * g.pad, g.cols - 2 * g.pad];
+        // The highest waterfall of the world is a wonder.
+        let falls = &relief.falls;
+        if let Some(fall) = falls.iter().max_by(|a, b| a[2].total_cmp(&b[2])) {
+            let wonders = self.layers.iter_mut().find(|l| l.name == "wonders");
+            if let Some(Layer { shape, values, .. }) = wonders
+                && let Values::F64(list) = values
+            {
+                list.extend([wonders::FALL as f64, fall[0], fall[1], 0.0]);
+                shape[0] += 1;
+            }
+        }
         let mut put = |name, shape: &[usize], values| {
             self.layers.push(Layer {
                 name,
@@ -466,6 +545,7 @@ impl Atlas {
             let v = g.core().map(|c| ((v[c] * 64.0).round() / 64.0) as f32);
             Values::F32(v.collect())
         };
+        put("waterfalls", &[falls.len(), 4], Values::F64(falls.concat()));
         put("fine_z", &shape, metres(relief.z));
         put("fine_sediment", &shape, metres(relief.sediment));
         put("fine_sand", &shape, metres(relief.sand));

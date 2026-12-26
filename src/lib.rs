@@ -26,6 +26,7 @@ pub mod rock;
 pub mod shores;
 pub mod slopes;
 pub mod tables;
+pub mod towers;
 pub mod volcano;
 pub mod wonders;
 pub mod world;
