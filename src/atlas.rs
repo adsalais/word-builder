@@ -7,6 +7,7 @@ use crate::grid::{Grid, each};
 use crate::relief::Relief;
 use crate::rivers::{Routes, section};
 use crate::rock;
+use crate::shores;
 use crate::slopes::capacity;
 use crate::world::{DT, World, YEAR};
 use crate::zones;
@@ -84,7 +85,15 @@ impl Atlas {
     pub fn new(world: &World) -> Self {
         let g = &world.grid;
         let n = g.cells();
-        let waters = world.waters();
+        let (mut waters, swamps) = world.shores();
+        // Damp air around the lakes.
+        let ground = each(n, |c| {
+            zones::at_ground(world.temp[c], waters.z[c], world.lat[c])
+        });
+        let air = shores::air(g, &waters.z, &waters.flow, &world.lat, &ground);
+        for season in &mut waters.climate.rain {
+            crate::grid::add(season, &air.rain);
+        }
         let flow = &waters.flow;
         let routes = &flow.routes;
         let stored = &waters.stored;
@@ -117,7 +126,7 @@ impl Atlas {
                 salt[c] = dry_bed[c] && z[c] < low + 3.0 + 0.05 * (high - low);
             }
         }
-        let ground = each(n, |c| zones::at_ground(world.temp[c], z[c], world.lat[c]));
+
         let stage = each(n, |c| {
             (world.ground[c] / capacity(world.perm[c])).clamp(0.0, 1.0)
         });
@@ -154,6 +163,8 @@ impl Atlas {
                     .filter_map(|&side| g.near(i, j, side))
                     .map(strength)
                     .fold(0.0, f64::max),
+                swamp: swamps[c],
+                lakeside: air.near[c],
                 blend: 0.28 * blend[0][c] + 0.16 * blend[1][c],
             }
             .biome()
@@ -163,7 +174,7 @@ impl Atlas {
                 return world.rock[c];
             }
             let (all, local) = (world.deposits[c], world.local_debris[c]);
-            if hollow[c] || routes.sea[c] {
+            if swamps[c] || hollow[c] || routes.sea[c] {
                 rock::CLAY
             } else if river[c] {
                 rock::ALLUVIUM

@@ -33,9 +33,10 @@ pub const MANGROVE: u8 = 16;
 pub const SALT_FLAT: u8 = 17;
 pub const FERTILE_VALLEY: u8 = 18;
 pub const SEA_ICE: u8 = 19;
+pub const SWAMP: u8 = 20;
 
 /// Append only. The index is stored in the atlas.
-pub const BIOMES: [Biome; 20] = [
+pub const BIOMES: [Biome; 21] = [
     biome("ocean", [19, 59, 86]),
     biome("lake", [59, 164, 203]),
     biome("ice", [238, 246, 250]),
@@ -56,6 +57,7 @@ pub const BIOMES: [Biome; 20] = [
     biome("salt flat", [240, 232, 220]),
     biome("fertile valley", [96, 150, 60]),
     biome("sea ice", [206, 224, 234]),
+    biome("swamp", [58, 104, 82]),
 ];
 
 /// One cell as the plants see it.
@@ -79,6 +81,10 @@ pub struct Place {
     /// Rivers in m3/s, here and in the largest of the four cells beside.
     pub river: f64,
     pub beside: f64,
+    /// Low land at the mouth of a river in a lake.
+    pub swamp: bool,
+    /// 1 at a lake, falling to 0 away from it, further from a large one.
+    pub lakeside: f64,
     /// A small noise that interlaces neighbouring biomes at their border.
     pub blend: f64,
 }
@@ -94,7 +100,8 @@ impl Place {
         } = *self;
         let [summer, winter] = self.rain;
         let total = (summer + winter) / 2.0;
-        let cold = temp - zones::swing(lat);
+        // A lake keeps some of the summer for the winter.
+        let cold = temp - zones::swing(lat) * (1.0 - 0.3 * self.lakeside);
         let warm = temp + zones::swing(lat) + 3.0 * blend;
         let potential = zones::evaporation(total, temp).0;
         let wet = total / potential.max(0.05) * blend.exp();
@@ -119,6 +126,14 @@ impl Place {
         let tidal = self.shore && z < 12.0 || self.slope < 0.002 && z < 5.0;
         if tidal && cold > 17.0 && wet > 0.3 {
             return MANGROVE;
+        }
+        if self.swamp && warm > 9.0 {
+            return SWAMP;
+        }
+        // A lake waters a belt around it.
+        let belt = self.lakeside + 0.3 * blend > 0.5 && self.slope < 0.04;
+        if belt && wet < 0.75 && warm > 12.0 && !self.salt {
+            return FERTILE_VALLEY;
         }
         // A river from wetter mountains keeps a green strip through dry country.
         let watered = self.river > 4.0 || self.beside > 40.0 && self.slope < 0.02;
@@ -254,6 +269,8 @@ mod tests {
         salt: false,
         river: 0.0,
         beside: 0.0,
+        swamp: false,
+        lakeside: 0.0,
         blend: 0.0,
     };
 
@@ -276,6 +293,19 @@ mod tests {
             FERTILE_VALLEY
         );
         assert_eq!(Place { salt: true, ..hot }.biome(), SALT_FLAT);
+        let shore = Place {
+            lakeside: 0.8,
+            ..hot
+        };
+        assert_eq!(shore.biome(), FERTILE_VALLEY);
+        assert_eq!(
+            Place {
+                swamp: true,
+                ..shore
+            }
+            .biome(),
+            SWAMP
+        );
         let equator = Place {
             temp: 26.0,
             lat: 2.0,
