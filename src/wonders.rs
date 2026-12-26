@@ -1,10 +1,11 @@
 //! Natural wonders: features that happen once in the world. Lengths in metres.
 
-use crate::biomes::{LAKE, WHITE_DUNES};
+use crate::biomes::{LAKES, WHITE_DUNES};
 use crate::dunes;
 use crate::flood::basins;
 use crate::grid::{Grid, add, each, ramp};
 use crate::life::Life;
+use crate::niches::{Land, wetness};
 use crate::noise::Noise;
 use crate::relief::{Lens, Relief};
 use crate::rivers::Flow;
@@ -22,9 +23,10 @@ pub const FALL: u8 = 6;
 pub const DRUMS: u8 = 7;
 pub const SEA_STACKS: u8 = 8;
 pub const BLUE_HOLE: u8 = 9;
+pub const PINK_LAKE: u8 = 10;
 
 /// Names of the kinds, from 1.
-pub const NAMES: [&str; 9] = [
+pub const NAMES: [&str; 10] = [
     "lagoon dunes",
     "tepuis",
     "stone pillars",
@@ -34,6 +36,7 @@ pub const NAMES: [&str; 9] = [
     "rock drums",
     "sea stacks",
     "blue hole",
+    "pink lake",
 ];
 
 /// How well the best place for a wonder suits it.
@@ -61,6 +64,67 @@ impl std::fmt::Display for Verdict {
             .map(|(name, v)| format!("{name} {v:.2}"))
             .collect();
         write!(f, " (best place: {})", list.join(", "))
+    }
+}
+
+/// The pink lake, after Lake Natron in Tanzania: small life colours a warm and
+/// shallow lake without outlet. The other salt lakes are pale.
+pub struct PinkLake {
+    /// Cells of the simulation. None in a world without such a lake.
+    pub cells: Vec<usize>,
+    /// In square kilometres.
+    pub area: f64,
+    pub verdict: Verdict,
+}
+
+impl PinkLake {
+    /// `salt` marks the salt lakes.
+    pub fn new(land: &Land, salt: &[bool]) -> Self {
+        /// Least score of a lake.
+        const LEAST: f64 = 0.25;
+        let grid = land.grid;
+        let area = |lake: &[usize]| lake.len() as f64 * grid.h * grid.h / 1e6;
+        let fits = |lake: &[usize]| {
+            let mean = |f: &dyn Fn(usize) -> f64| {
+                lake.iter().map(|&c| f(c)).sum::<f64>() / lake.len() as f64
+            };
+            let temp = mean(&|c| land.temp[c]);
+            let depth = mean(&|c| land.flow.routes.depth[c]);
+            let area = area(lake);
+            vec![
+                ("warmth", ramp((temp - 8.0) / 10.0)),
+                (
+                    "dry air",
+                    ramp((0.65 - wetness(mean(&|c| land.rain[c]), temp)) / 0.25),
+                ),
+                ("shallow water", ramp((22.0 - depth) / 14.0)),
+                (
+                    "size",
+                    ramp((area - 8.0) / 50.0) * ramp((900.0 - area) / 500.0),
+                ),
+            ]
+        };
+        let score = |fits: &[(&str, f64)]| fits.iter().map(|f| f.1).product::<f64>();
+        let best = basins(grid, salt)
+            .into_iter()
+            .map(|lake| (fits(&lake), lake))
+            .max_by(|a, b| score(&a.0).total_cmp(&score(&b.0)));
+        let (fits, mut cells) = best.unwrap_or_default();
+        if score(&fits) < LEAST {
+            cells.clear();
+        }
+        let count = cells.len().max(1) as f64;
+        let sum = cells.iter().map(|&c| grid.place(c));
+        let (x, y) = sum.fold((0.0, 0.0), |s, p| (s.0 + p.0, s.1 + p.1));
+        PinkLake {
+            area: area(&cells),
+            verdict: Verdict {
+                kind: PINK_LAKE,
+                at: (!cells.is_empty()).then_some([x / count, y / count]),
+                fits,
+            },
+            cells,
+        }
     }
 }
 
@@ -272,7 +336,7 @@ pub fn raise(life: &Life, relief: &mut Relief) {
 
 /// Biome of a cell with `part` of the dunes.
 pub fn biome(before: u8, part: f64) -> u8 {
-    if part > 0.0 && before != LAKE {
+    if part > 0.0 && !LAKES.contains(&before) {
         WHITE_DUNES
     } else {
         before
@@ -385,5 +449,50 @@ mod tests {
         );
         // A desert has none.
         assert_eq!(place(0.1).area, 0.0);
+    }
+
+    #[test]
+    fn one_warm_and_shallow_salt_lake_is_pink() {
+        let grid = Grid {
+            rows: 40,
+            cols: 40,
+            h: 1000.0,
+            pad: 0,
+        };
+        // Two bowls of the same size in a plateau: the northern one is deep.
+        let z = grid.each(|i, j| {
+            if grid.is_edge(i, j) {
+                return -50.0;
+            }
+            let bowl = |y: f64, deep: f64| {
+                let far = (i as f64 - y).hypot(j as f64 - 20.0);
+                deep * ((7.0 - far) / 2.0).clamp(0.0, 1.0)
+            };
+            300.0 - bowl(10.0, 8.0) - bowl(28.0, 90.0)
+        });
+        let n = grid.cells();
+        let flow = Flow::balanced(&grid, &z, &vec![0.4; n], |_| 0.5);
+        let salt = flow.routes.lake.clone();
+        let made = |temp: f64| {
+            let land = Land {
+                seed: 1,
+                grid: &grid,
+                kind: &vec![0; n],
+                z: &z,
+                flow: &flow,
+                pool: &salt,
+                temp: &vec![temp; n],
+                rain: &vec![0.3; n],
+                maritime: &vec![0.2; n],
+                lava: &vec![0.0; n],
+                taken: &vec![false; n],
+            };
+            PinkLake::new(&land, &salt)
+        };
+        let lake = made(24.0);
+        assert!(lake.area > 50.0);
+        assert!(lake.cells.iter().all(|c| c / grid.cols < 20));
+        let cold = made(6.0);
+        assert!(cold.cells.is_empty() && cold.verdict.at.is_none());
     }
 }

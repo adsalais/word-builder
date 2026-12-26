@@ -1,7 +1,7 @@
 //! A whole small world, on the coarsest grid.
 
 use world_builder::atlas::{Atlas, Values};
-use world_builder::biomes::{BIOMES, CORAL_REEF, OCEAN, SEA_ICE};
+use world_builder::biomes::{AT_SEA, BIOMES};
 use world_builder::relief::Relief;
 use world_builder::world::{Settings, World, YEAR};
 use world_builder::{beaches, dunes, reefs, wonders};
@@ -81,7 +81,7 @@ fn the_fine_relief_keeps_the_world_and_its_rivers() {
     });
     (0..12).for_each(|_| _ = world.step());
     let life = Atlas::new(&world).life;
-    let mut relief = Relief::new(&world, 1000, &life.towers);
+    let mut relief = Relief::new(&world, 1000, &life);
     let above = |z: &[f64]| {
         let land: Vec<f64> = z.iter().copied().filter(|v| *v > 0.0).collect();
         (
@@ -125,9 +125,9 @@ fn the_fine_relief_keeps_the_world_and_its_rivers() {
     let biome = life.biomes(&relief);
 
     for (c, &kind) in biome.iter().enumerate() {
-        assert_eq!([OCEAN, SEA_ICE, CORAL_REEF].contains(&kind), relief.sea[c]);
+        assert_eq!(AT_SEA.contains(&kind), relief.sea[c]);
     }
     let kinds: std::collections::HashSet<u8> = biome.into_iter().collect();
     assert!(kinds.len() > 5, "{kinds:?}");
-    assert_eq!(before, Relief::new(&world, 1000, &life.towers).z);
+    assert_eq!(before, Relief::new(&world, 1000, &life).z);
 }

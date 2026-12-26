@@ -18,7 +18,7 @@ use crate::reefs::{self, Chain};
 use crate::rivers::{Flow, Routes};
 use crate::rock::{self, Column, Layers};
 use crate::shores;
-use crate::slopes::{Slopes, aquifer, capacity, gravity};
+use crate::slopes::{Moved, Slopes, aquifer, capacity, gravity};
 use crate::tables::{FIRM, RISE, Tables};
 use crate::volcano::{Eruption, run};
 use crate::zones;
@@ -127,6 +127,8 @@ pub struct World {
     /// Epoch of the last strong uplift.
     pub last: Vec<u16>,
     pub lava: Vec<f64>,
+    /// What plants have not yet covered of it.
+    pub fresh: Vec<f64>,
     pub wave_cut: Vec<f64>,
     pub river_cut: Vec<f64>,
     pub deposits: Vec<f64>,
@@ -249,6 +251,7 @@ impl World {
             uplift: zero(),
             last: vec![0; n],
             lava: zero(),
+            fresh: zero(),
             wave_cut: zero(),
             river_cut: zero(),
             deposits: zero(),
@@ -380,7 +383,7 @@ impl World {
             "rock was lost"
         );
 
-        let largest = |v: &[f64]| v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let largest = |v: &[f64]| v.par_iter().copied().reduce(|| f64::NEG_INFINITY, f64::max);
         let entry = Entry {
             year: self.epoch as f64 * DT,
             level: self.level,
@@ -498,6 +501,9 @@ impl World {
     }
 
     fn erupt(&mut self) {
+        /// Part of the fresh lava that is still bare after an epoch.
+        const BARE: f64 = 0.45;
+        update(&mut self.fresh, |_, v| *v *= BARE);
         let k = self.epoch;
         let active = (0..self.vents.len()).filter(|i| [1, 2].contains(&((k + 3 * i) % 11)));
         let mut pulse = vec![0.0; self.z.len()];
@@ -552,6 +558,7 @@ impl World {
         self.beds.erupt(k as u16, &mut self.stock, &lava, &hot);
         add(&mut self.z, &lava);
         add(&mut self.lava, &lava);
+        add(&mut self.fresh, &lava);
         update(&mut self.weathered, |c, v| *v *= (-lava[c] / 2.0).exp());
     }
 
@@ -701,7 +708,7 @@ impl World {
             // The sum can exceed the inflow by a rounding error.
             q.min(dried + seep + held)
         };
-        let flow = Flow::new(&self.grid, z, routes, &self.runoff, keep);
+        let flow = Flow::new(&self.grid, z, routes, |c| self.runoff[c], keep);
         for basin in basins(&self.grid, &lake) {
             level_lake(z, &basin, &mut stored);
         }
@@ -932,7 +939,8 @@ impl World {
     fn slide(&mut self, sky: &Climate, kept: &mut [f64]) {
         let wet = each(self.z.len(), |c| self.wetness(c, sky.mean(c)));
         let before = self.stock.clone();
-        let moved = gravity(
+        let mut moved = vec![Moved::default(); self.z.len()];
+        gravity(
             &self.grid,
             &mut self.z,
             &mut self.stock,
@@ -943,15 +951,16 @@ impl World {
                 steep: 1.0,
                 creep: self.grid.detail().pow(2) as f64,
             },
-            &|c| self.roots[c],
+            |c| self.roots[c],
+            &mut moved,
         );
         update(kept, |c, v| {
-            *v = v.min(before[c] - moved.slides[c] - moved.creep[c])
+            *v = v.min(before[c] - moved[c].slides - moved[c].creep)
         });
-        add(&mut self.falls, &moved.falls);
-        add(&mut self.slides, &moved.slides);
-        add(&mut self.creep, &moved.creep);
-        add(&mut self.colluvium, &moved.received);
+        update(&mut self.falls, |c, v| *v += moved[c].falls);
+        update(&mut self.slides, |c, v| *v += moved[c].slides);
+        update(&mut self.creep, |c, v| *v += moved[c].creep);
+        update(&mut self.colluvium, |c, v| *v += moved[c].received);
     }
 
     /// Water and frost weaken bare rock. Fresh rock has no such past.

@@ -4,12 +4,13 @@ use crate::grid::{AROUND, Grid, each, update};
 use crate::plants;
 use rayon::prelude::*;
 
-/// Depths moved since the start of a call.
+/// Depths moved in one cell since the start of a call.
+#[derive(Clone, Copy, Default)]
 pub struct Moved {
-    pub falls: Vec<f64>,
-    pub slides: Vec<f64>,
-    pub creep: Vec<f64>,
-    pub received: Vec<f64>,
+    pub falls: f64,
+    pub slides: f64,
+    pub creep: f64,
+    pub received: f64,
 }
 
 /// What one cell can lose on each side during one pass.
@@ -23,10 +24,12 @@ struct Ground {
 }
 
 impl Ground {
-    /// Rubble, sliding soil and creeping soil that go down one side.
-    fn sends(&self, drop: f64, reach: f64, h: f64) -> [f64; 3] {
+    /// Rubble, sliding soil and creeping soil that go down one side. `most` is the
+    /// rubble that one bare face can lose.
+    #[inline(always)]
+    fn sends(&self, drop: f64, reach: f64, most: f64) -> [f64; 3] {
         let over = |slope: f64| (drop - reach * slope).max(0.0);
-        let rubble = self.bare * (h * 0.012).min(over(self.failure) * 0.36);
+        let rubble = self.bare * most.min(over(self.failure) * 0.36);
         let slip = self.soil.min(over(self.friction) * 0.55 / 8.0);
         let drift = (self.soil - slip).min(drop * self.creep / 8.0);
         [rubble, slip, drift]
@@ -42,7 +45,7 @@ pub struct Slopes {
 }
 
 /// Move rubble and soil down to stable slopes. `wet` is how soaked the ground is,
-/// `cover` how many plants hold it.
+/// `cover` how many plants hold it. Adds what moves to `moved`, which may be empty.
 #[allow(clippy::too_many_arguments)]
 pub fn gravity(
     grid: &Grid,
@@ -52,17 +55,14 @@ pub fn gravity(
     wet: &[f64],
     level: f64,
     slopes: &Slopes,
-    cover: &(dyn Fn(usize) -> f64 + Sync),
-) -> Moved {
-    let zero = || vec![0.0; z.len()];
-    let mut moved = Moved {
-        falls: zero(),
-        slides: zero(),
-        creep: zero(),
-        received: zero(),
-    };
+    cover: impl Fn(usize) -> f64 + Sync,
+    moved: &mut [Moved],
+) {
+    const BAND: usize = 16;
     let n = grid.cols;
-    let (mut lower, mut thinner) = (zero(), zero());
+    let reach: [f64; 8] = std::array::from_fn(|k| grid.reach(k));
+    let most = grid.h * 0.012;
+    let (mut lower, mut thinner) = (vec![0.0; z.len()], vec![0.0; z.len()]);
     for _ in 0..3 {
         let (height, soil): (&[f64], &[f64]) = (z, stock);
         let ground = |c: usize| {
@@ -82,79 +82,81 @@ pub fn gravity(
                 soil: soil[c] / 8.0,
             }
         };
-        // One pass over the memory: only three rows of `Ground` exist at once.
-        let line = |i: usize| -> Vec<Ground> { (i * n..(i + 1) * n).map(ground).collect() };
-        const BAND: usize = 16;
+        let fill = |row: &mut Vec<Ground>, i: usize| {
+            row.clear();
+            row.extend((i * n..(i + 1) * n).map(ground));
+        };
+        let mut notes: Vec<&mut [Moved]> = moved.chunks_mut(n * BAND).collect();
+        notes.resize_with(grid.rows.div_ceil(BAND), Default::default);
         lower
             .par_chunks_mut(n * BAND)
             .zip(thinner.par_chunks_mut(n * BAND))
-            .zip(moved.falls.par_chunks_mut(n * BAND))
-            .zip(moved.slides.par_chunks_mut(n * BAND))
-            .zip(moved.creep.par_chunks_mut(n * BAND))
-            .zip(moved.received.par_chunks_mut(n * BAND))
+            .zip(notes)
             .enumerate()
-            .for_each(
-                |(band, (((((lower, thinner), falls), slides), creep), received))| {
-                    let first = band * BAND;
-                    let mut rows = [
-                        if first > 0 {
-                            line(first - 1)
-                        } else {
-                            Vec::new()
-                        },
-                        line(first),
-                        Vec::new(),
-                    ];
-                    for (at, lower) in lower.iter_mut().enumerate() {
-                        let (i, j) = (first + at / n, at % n);
-                        if j == 0 {
-                            if at > 0 {
-                                rows.rotate_left(1);
-                            }
-                            rows[2] = if i + 1 < grid.rows {
-                                line(i + 1)
-                            } else {
-                                Vec::new()
-                            };
+            .for_each(|(band, ((lower, thinner), moved))| {
+                let first = band * BAND;
+                // One pass over the memory: only three rows of `Ground` exist at once.
+                let mut rows = [Vec::new(), Vec::new(), Vec::new()];
+                if first > 0 {
+                    fill(&mut rows[1], first - 1);
+                }
+                fill(&mut rows[2], first);
+                for (at, lower) in lower.iter_mut().enumerate() {
+                    let (i, j) = (first + at / n, at % n);
+                    if j == 0 {
+                        rows.rotate_left(1);
+                        if i + 1 < grid.rows {
+                            fill(&mut rows[2], i + 1);
                         }
-                        let c = i * n + j;
-                        // What leaves on each account, then what comes in.
-                        let (mut out, mut gain) = ([0.0; 3], 0.0);
-                        for (k, &(y, x)) in AROUND.iter().enumerate() {
-                            let Some(other) = grid.near(i, j, (y, x)) else {
-                                continue;
-                            };
-                            // Only the higher of the two cells sends anything.
-                            let drop = height[c] - height[other];
-                            let goes = drop > 0.0;
-                            if height[if goes { c } else { other }] <= level {
-                                continue;
-                            }
-                            let from = if goes {
-                                &rows[1][j]
-                            } else {
-                                &rows[1usize.wrapping_add_signed(y)][j.wrapping_add_signed(x)]
-                            };
-                            let part = from.sends(drop.abs(), grid.reach(k), grid.h);
-                            if goes {
-                                (0..3).for_each(|m| out[m] += part[m]);
-                            } else {
-                                gain += part.iter().sum::<f64>();
-                            }
-                        }
-                        *lower = height[c] + (gain - out[0] - out[1] - out[2]);
-                        thinner[at] = (soil[c] + gain - out[1] - out[2]).max(0.0);
-                        falls[at] += out[0];
-                        slides[at] += out[1];
-                        creep[at] += out[2];
-                        received[at] += gain;
                     }
-                },
-            );
+                    let c = i * n + j;
+                    let here = height[c];
+                    let inside = i > 0 && j > 0 && i + 1 < grid.rows && j + 1 < n;
+                    let near: [f64; 8] = if inside {
+                        let row =
+                            |c: usize| -> &[f64; 3] { height[c - 1..][..3].try_into().unwrap() };
+                        let (s, h, n) = (row(c - n), row(c), row(c + n));
+                        [s[0], s[1], s[2], h[0], h[2], n[0], n[1], n[2]]
+                    } else {
+                        // As high as this cell: nothing moves over the edge.
+                        AROUND.map(|side| grid.near(i, j, side).map_or(here, |k| height[k]))
+                    };
+                    // Nothing moves at the bottom of the sea.
+                    if here <= level && near.iter().all(|&v| v <= level) {
+                        *lower = here;
+                        thinner[at] = soil[c].max(0.0);
+                        continue;
+                    }
+                    // What leaves on each account, then what comes in.
+                    let (mut out, mut gain) = ([0.0; 3], 0.0);
+                    for (k, &(y, x)) in AROUND.iter().enumerate() {
+                        // Only the higher of the two cells sends anything.
+                        let drop = here - near[k];
+                        if drop > 0.0 {
+                            if here > level {
+                                let part = rows[1][j].sends(drop, reach[k], most);
+                                (0..3).for_each(|m| out[m] += part[m]);
+                            }
+                        } else if near[k] > level && drop < 0.0 {
+                            let row = &rows[1usize.wrapping_add_signed(y)];
+                            let from = &row[j.wrapping_add_signed(x)];
+                            let part = from.sends(-drop, reach[k], most);
+                            gain += part.iter().sum::<f64>();
+                        }
+                    }
+                    *lower = here + (gain - out[0] - out[1] - out[2]);
+                    thinner[at] = (soil[c] + gain - out[1] - out[2]).max(0.0);
+                    if let Some(moved) = moved.get_mut(at) {
+                        moved.falls += out[0];
+                        moved.slides += out[1];
+                        moved.creep += out[2];
+                        moved.received += gain;
+                    }
+                }
+            });
         std::mem::swap(z, &mut lower);
         std::mem::swap(stock, &mut thinner);
     }
-    moved
 }
 
 /// Water the ground can hold, in metres.
@@ -250,7 +252,8 @@ mod tests {
             steep: 1.0,
             creep: 1.0,
         };
-        let moved = gravity(
+        let mut moved = [Moved::default(); 400];
+        gravity(
             &grid,
             &mut z,
             &mut stock,
@@ -258,10 +261,11 @@ mod tests {
             &[0.5; 400],
             0.0,
             &slopes,
-            &|_| 0.5,
+            |_| 0.5,
+            &mut moved,
         );
         assert!((z.iter().sum::<f64>() - before).abs() < 1e-6);
-        let loose = 400.0 + moved.falls.iter().sum::<f64>();
+        let loose = 400.0 + moved.iter().map(|m| m.falls).sum::<f64>();
         assert!((stock.iter().sum::<f64>() - loose).abs() < 1e-6);
         assert!(z[5 * 20 + 9] < 399.0 && z[5 * 20 + 10] > 11.0);
     }

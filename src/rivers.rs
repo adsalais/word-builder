@@ -1,12 +1,14 @@
 //! Where water runs, how much of it, and what it carves.
 
-use crate::flood::ocean;
+use crate::flood::{Groups, ocean};
 use crate::grid::{AROUND, Grid, each, update};
 use crate::lakes::{Join, Lakes, Spot, Way};
 use crate::noise::Noise;
 use rayon::prelude::*;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
 
 /// Cells that must drain through a place before its water keeps to one bed.
 const STREAM: f64 = 4.0;
@@ -42,6 +44,57 @@ pub struct Routes {
     bottom: Vec<u32>,
 }
 
+/// Number of the bottom that each cell drains to, from the next cell on its way. A
+/// bottom leads to itself. They are numbered from 1 in the order they are met, and
+/// 0 is the sea. Returns how many numbers there are too.
+fn name(ways: Vec<AtomicU32>) -> (u32, Vec<u32>) {
+    const NAMED: u32 = 1 << 31;
+    // Threads shorten the ways of each other. Any of them leads to the same bottom.
+    (0..ways.len())
+        .into_par_iter()
+        .with_min_len(4096)
+        .filter(|&c| ways[c].load(Relaxed) != NONE)
+        .for_each(|c| {
+            let mut end = c as u32;
+            loop {
+                let next = ways[end as usize].load(Relaxed);
+                if next == end {
+                    break;
+                }
+                end = next;
+                if end == NONE {
+                    break;
+                }
+            }
+            // Also stops where another thread has already led the way to the sea.
+            let mut at = c as u32;
+            while at != end && at != NONE {
+                at = ways[at as usize].swap(end, Relaxed);
+            }
+        });
+    let mut count = 1;
+    let mut last = NONE;
+    for way in &ways {
+        let end = way.load(Relaxed);
+        // A bottom that has its number already shows it here, as the sea does.
+        if end == last || end & NAMED != 0 {
+            continue;
+        }
+        last = end;
+        let end = &ways[end as usize];
+        if end.load(Relaxed) & NAMED == 0 {
+            end.store(NAMED | count, Relaxed);
+            count += 1;
+        }
+    }
+    let number = each(ways.len(), |c| match ways[c].load(Relaxed) {
+        NONE => 0,
+        k if k & NAMED != 0 => k & !NAMED,
+        k => ways[k as usize].load(Relaxed) & !NAMED,
+    });
+    (count, number)
+}
+
 /// The hollows of one surface. Each has one or more bottoms.
 struct Hollows {
     sea: Vec<bool>,
@@ -55,20 +108,6 @@ struct Hollows {
     joins: Vec<Join>,
 }
 
-/// Groups that join one after the other.
-struct Groups(Vec<u32>);
-
-impl Groups {
-    fn find(&mut self, mut a: u32) -> u32 {
-        while self.0[a as usize] != a {
-            let above = self.0[self.0[a as usize] as usize];
-            self.0[a as usize] = above;
-            a = above;
-        }
-        a
-    }
-}
-
 impl Hollows {
     /// Each cell first runs down to a bottom. Then only the bottoms have to be
     /// joined, by their lowest passes, until all of them reach the sea.
@@ -76,56 +115,45 @@ impl Hollows {
         let n = z.len();
         let steps = grid.steps();
         let sea = ocean(grid, z);
-        let mut bottom = each(n, |c| {
-            if sea[c] {
-                return NONE;
-            }
-            down(grid, |k| if sea[k] { 0.0 } else { z[k] }, c).unwrap_or(c as u32)
+        let ways = each(n, |c| {
+            AtomicU32::new(if sea[c] {
+                NONE
+            } else {
+                down(grid, |k| if sea[k] { 0.0 } else { z[k] }, c).unwrap_or(c as u32)
+            })
         });
-        let mut count = 1;
-        let mut way = Vec::new();
-        const NAMED: u32 = 1 << 31;
-        for c in 0..n {
-            let mut at = c;
-            let name = loop {
-                match bottom[at] {
-                    NONE => break NAMED,
-                    k if k & NAMED != 0 => break k,
-                    k => {
-                        way.push(at);
-                        if k as usize == at {
-                            count += 1;
-                            break NAMED | (count - 1);
-                        }
-                        at = k as usize;
-                    }
-                }
-            };
-            way.drain(..).for_each(|c| bottom[c] = name);
-        }
-        update(&mut bottom, |_, v| {
-            *v = if *v == NONE { 0 } else { *v & !NAMED }
-        });
+        let (count, bottom) = name(ways);
 
         let height = |c: usize| if sea[c] { 0.0 } else { z[c] };
-        let mut passes: Vec<Join> = (0..grid.rows - 1)
+        let lowest = |a: &Join, b: &Join| a.height.total_cmp(&b.height).then(a.ends.cmp(&b.ends));
+        const BAND: usize = 32;
+        let mut passes: Vec<Join> = (0..(grid.rows - 1).div_ceil(BAND))
             .into_par_iter()
-            .flat_map_iter(|i| {
-                let bottom = &bottom;
-                (i * grid.cols..(i + 1) * grid.cols).flat_map(move |c| {
+            .flat_map_iter(|band| {
+                let rows = band * BAND..((band + 1) * BAND).min(grid.rows - 1);
+                let mut passes = Vec::new();
+                for c in rows.start * grid.cols..rows.end * grid.cols {
                     // The other four sides are seen from the other cell.
-                    let ahead = (4..8).map(move |s| c.wrapping_add_signed(steps[s]));
-                    ahead
-                        .filter(move |&k| k < n && bottom[k] != bottom[c])
-                        .map(move |k| Join {
-                            height: height(c).max(height(k)),
-                            ends: [c as u32, k as u32],
-                        })
-                })
+                    for step in &steps[4..] {
+                        let k = c.wrapping_add_signed(*step);
+                        if k < n && bottom[k] != bottom[c] {
+                            let (a, b) = (bottom[c], bottom[k]);
+                            let join = Join {
+                                height: height(c).max(height(k)),
+                                ends: [c as u32, k as u32],
+                            };
+                            passes.push(((a.min(b), a.max(b)), join));
+                        }
+                    }
+                }
+                // Two bottoms can only join over the lowest pass between them.
+                passes.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(lowest(&a.1, &b.1)));
+                passes.dedup_by_key(|v| v.0);
+                passes.into_iter().map(|v| v.1)
             })
             .collect();
-        passes.par_sort_unstable_by(|a, b| a.height.total_cmp(&b.height).then(a.ends.cmp(&b.ends)));
-        let mut groups = Groups((0..count).collect());
+        passes.par_sort_unstable_by(lowest);
+        let mut groups = Groups::new(count as usize);
         // Bottoms of each group, as a chain.
         let mut chain: Vec<(u32, u32)> = (0..count).map(|k| (NONE, k)).collect();
         let mut hollow = vec![(NONE, 0); count as usize];
@@ -156,7 +184,7 @@ impl Hollows {
                 chain[low as usize].1 = chain[high as usize].1;
                 joins.push(pass);
             }
-            groups.0[high as usize] = low;
+            groups.join(low, high);
         }
         Hollows {
             sea,
@@ -349,7 +377,9 @@ impl Routes {
         // ground, as a river would once the hollow is dry.
         let mut still = vec![NONE; n];
         // Rivers wander over flat land, where nothing else leads them.
-        let bends = [(180, 14000.0), (181, 5000.0)].map(|(key, w)| Noise::new(0, key, w));
+        static BENDS: LazyLock<[Noise; 2]> =
+            LazyLock::new(|| [(180, 14000.0), (181, 5000.0)].map(|(key, w)| Noise::new(0, key, w)));
+        let bends = &*BENDS;
         let mut near = BinaryHeap::new();
         for (i, Outlet { surface, ends }) in outlets.enumerate() {
             near.clear();
@@ -361,11 +391,14 @@ impl Routes {
                 }
                 still[c] = way;
                 let (x, y) = grid.place(c);
-                let bend = (2.2 * bends[0].at(x, y) + 1.6 * bends[1].at(x, y)).exp();
+                let wander = || (2.2 * bends[0].at(x, y) + 1.6 * bends[1].at(x, y)).exp();
+                // Most cells have no way left to give.
+                let mut bend = None;
                 for (step, (y, x)) in steps.iter().zip(AROUND) {
                     let k = c.wrapping_add_signed(*step);
                     if still[k] == NONE && level[k] == surface && !sea[k] && mine(i, k) {
-                        let effort = length(y, x) * (1.0 + luck(c, k)) * bend;
+                        let effort =
+                            length(y, x) * (1.0 + luck(c, k)) * *bend.get_or_insert_with(wander);
                         let effort = 1e6 * effort / (0.2 + surface - z[k]).min(20.0);
                         near.push(Reverse((far + effort as u64, k as u32, c as u32)));
                     }
@@ -394,13 +427,19 @@ impl Routes {
     fn bend(&mut self, grid: &Grid, level: &[f64]) {
         const STRAIGHT: u16 = 6;
         let steps = grid.steps();
-        let mut run = vec![0u16; level.len()];
-        let mut incoming = vec![0isize; level.len()];
+        // Straight run that ends at each cell, and its step. Side by side, as they
+        // are read together.
+        let mut runs = vec![(0u16, 0i32); level.len()];
         for c in downstream(level.len(), |c| [self.next[c]; 1]) {
             let c = c as usize;
             let mut to = self.next[c] as usize;
             let step = to as isize - c as isize;
-            let mut length_run = if step == incoming[c] { run[c] + 1 } else { 1 };
+            let (run, incoming) = runs[c];
+            let mut length_run = if step == incoming as isize {
+                run + 1
+            } else {
+                1
+            };
             if length_run >= STRAIGHT && self.dry(c) && self.dry(to) && level[c] > level[to] {
                 let slope = |k: usize| {
                     (level[c] - level[c.wrapping_add_signed(steps[k])])
@@ -421,9 +460,8 @@ impl Routes {
                     length_run = 1;
                 }
             }
-            if length_run > run[to] {
-                run[to] = length_run;
-                incoming[to] = to as isize - c as isize;
+            if length_run > runs[to].0 {
+                runs[to] = (length_run, (to as isize - c as isize) as i32);
             }
         }
     }
@@ -437,15 +475,21 @@ fn downstream<const N: usize>(
     ways: impl Fn(usize) -> [u32; N] + Sync + Send,
 ) -> Vec<u32> {
     // Ways into each cell that are still to come.
-    let mut waiting = vec![0u8; n];
-    let mut land = 0;
-    for c in 0..n {
+    let count = each(n, |_| AtomicU8::new(0));
+    let leaves = |&c: &usize| {
         let to = ways(c);
         if to[0] != NONE {
-            land += 1;
-            to.iter().for_each(|&k| waiting[k as usize] += 1);
+            to.iter()
+                .for_each(|&k| _ = count[k as usize].fetch_add(1, Relaxed));
         }
-    }
+        to[0] != NONE
+    };
+    let land = (0..n)
+        .into_par_iter()
+        .with_min_len(4096)
+        .filter(leaves)
+        .count();
+    let mut waiting: Vec<u8> = count.into_iter().map(AtomicU8::into_inner).collect();
     const DONE: u8 = u8::MAX;
     let mut order = Vec::with_capacity(land);
     let mut ready = Vec::new();
@@ -550,14 +594,14 @@ impl Flow {
         grid: &Grid,
         z: &[f64],
         mut routes: Routes,
-        runoff: &[f64],
+        runoff: impl Fn(usize) -> f64 + Sync + Send,
         mut keep: impl FnMut(usize, f64) -> f64,
     ) -> Self {
         let cell = grid.h * grid.h;
         let level = each(z.len(), |c| z[c] + routes.depth[c]);
         routes.bend(grid, &level);
         routes.bottom = Vec::new();
-        let above: Vec<f64> = level.iter().map(|v| v.max(0.0)).collect();
+        let above = each(z.len(), |c| level[c].max(0.0));
         let mut split = each(z.len(), |c| {
             if routes.dry(c) && routes.next[c] != NONE {
                 split(grid, &above, c, routes.next[c])
@@ -569,10 +613,10 @@ impl Flow {
                 }
             }
         });
-        let mut q: Vec<f64> = runoff.iter().map(|v| v * cell).collect();
+        let mut q = each(z.len(), |c| runoff(c) * cell);
         let mut count = each(z.len(), |c| if routes.dry(c) { 1.0 } else { 0.0 });
         let mut single = routes.lake.clone();
-        let supplied: f64 = q.iter().sum();
+        let supplied: f64 = q.par_iter().sum();
         let mut kept = 0.0;
         let order = downstream(z.len(), |c| {
             let Split { main, side, .. } = split[c];
@@ -612,11 +656,12 @@ impl Flow {
             }
         }
         let arrived: f64 = (0..z.len())
+            .into_par_iter()
             .filter(|&c| routes.next[c] == NONE)
             .map(|c| q[c])
             .sum();
         assert!((arrived + kept - supplied).abs() <= 1e-9 * supplied.abs() + 1e-6);
-        count.iter_mut().for_each(|v| *v *= cell);
+        update(&mut count, |_, v| *v *= cell);
         Flow {
             routes,
             order,
@@ -640,8 +685,18 @@ impl Flow {
         runoff: &[f64],
         loss: impl Fn(usize) -> f64 + Sync,
     ) -> Self {
+        Self::fed(grid, z, |c| runoff[c], loss)
+    }
+
+    /// As `balanced`, with the runoff of each cell worked out when asked.
+    pub fn fed(
+        grid: &Grid,
+        z: &[f64],
+        runoff: impl Fn(usize) -> f64 + Sync + Send,
+        loss: impl Fn(usize) -> f64 + Sync,
+    ) -> Self {
         let cell = grid.h * grid.h;
-        let (routes, drain) = Routes::balanced(grid, z, |c| runoff[c] * cell, |c| loss(c) * cell);
+        let (routes, drain) = Routes::balanced(grid, z, |c| runoff(c) * cell, |c| loss(c) * cell);
         Flow::new(grid, z, routes, runoff, |c, q| q.min(drain[c] as f64))
     }
 
@@ -681,7 +736,8 @@ impl Flow {
             h[c] -= limit.min((u * drop(main) + v * drop(side)) / (1.0 + u + v));
             surface[c] = h[c].max(0.0);
         }
-        each(z.len(), |c| z[c] - h[c])
+        update(&mut h, |c, v| *v = z[c] - *v);
+        h
     }
 }
 
@@ -729,11 +785,18 @@ mod tests {
     }
 
     #[test]
+    fn bottoms_are_numbered_in_the_order_they_are_met() {
+        // 0 and 1 run to 3, 2 is sea, 4 runs to 5, 6 and 7 run to the sea.
+        let ways = [1, 3, NONE, 3, 5, 5, 7, 2].map(AtomicU32::new).into();
+        assert_eq!(name(ways), (3, vec![1, 1, 0, 1, 2, 2, 0, 0]));
+    }
+
+    #[test]
     fn water_goes_down_and_all_of_it_reaches_the_sea() {
         let (grid, z) = cone();
         let routes = Routes::new(&grid, &z);
         assert!(routes.lake[20 * 51 + 25] && !routes.sea[20 * 51 + 25]);
-        let flow = Flow::new(&grid, &z, routes, &vec![1.0; z.len()], |_, _| 0.0);
+        let flow = Flow::new(&grid, &z, routes, |_| 1.0, |_, _| 0.0);
         let mut rank = vec![usize::MAX; z.len()];
         for (i, &c) in flow.order.iter().enumerate() {
             rank[c as usize] = i;
@@ -838,13 +901,7 @@ mod tests {
         let brim = |z: &[f64], j: usize| z[row(j)] + Routes::new(&grid, z).depth[row(j)];
         assert_eq!((brim(&z, 25), brim(&z, 15)), (300.0, 280.0));
         for _ in 0..60 {
-            let flow = Flow::new(
-                &grid,
-                &z,
-                Routes::new(&grid, &z),
-                &vec![1.0; 200],
-                |_, _| 0.0,
-            );
+            let flow = Flow::new(&grid, &z, Routes::new(&grid, &z), |_| 1.0, |_, _| 0.0);
             let below = [brim(&z, 25), brim(&z, 15)];
             let cut = flow.incision(&grid, &z, &vec![8.0; 200], 60.0);
             (0..200).for_each(|c| z[c] -= cut[c]);
