@@ -7,6 +7,7 @@ use crate::noise::Noise;
 use crate::rivers::{Flow, Routes};
 use crate::rock::{self, Column};
 use crate::slopes::{Slopes, gravity};
+use crate::tables::Site;
 use crate::world::{World, YEAR, level_bed};
 
 /// Rounds of erosion, and the epochs each one stands for.
@@ -183,7 +184,7 @@ impl Relief {
             hollow[c] = true;
         }
         let still = each(from.cells(), |c| still[c] && hollow[c]);
-        let bed = beds(&lens, above, &waters.flow, &still);
+        let mut bed = beds(&lens, above, &waters.flow, &still);
 
         // Small relief is as rough as the land around it. Plains stay flat.
         let rough = from.each(|i, j| {
@@ -193,7 +194,9 @@ impl Relief {
                 .fold((above[c], above[c]), |(low, high), (_, k)| {
                     (low.min(above[k]), high.max(above[k]))
                 });
-            ((high - low) / 120.0).clamp(0.04, 1.0)
+            // The floor of a lake is smooth.
+            let most = if hollow[c] { 0.005 } else { 1.0 };
+            ((high - low) / 120.0).max(0.04).min(most)
         });
         let hills = [2200.0, 1100.0, 550.0].map(|w| (w, Noise::new(seed, 172 + w as u64, w)));
         let start = each(n, |c| {
@@ -209,20 +212,68 @@ impl Relief {
             } else {
                 small
             };
-            let stock = from.between(|k| [world.stock[k] + waters.silt[k]], at)[0];
+            let stock = from.between(|k| [(world.stock[k] + waters.silt[k]).max(0.0)], at)[0];
             (z + small, stock)
         });
         let mut z: Vec<f64> = start.iter().map(|v| v.0).collect();
         let mut stock: Vec<f64> = start.iter().map(|v| v.1).collect();
         drop(start);
-        let first = each(n, |c| (z[c] - stock[c]) as f32);
+        let mut first = each(n, |c| (z[c] - stock[c]) as f32);
         let hollow = each(n, |c| {
             let k = lens.cell(lens.at(c));
             hollow[k] || from.sides(k).any(|(_, k)| hollow[k])
         });
+        let runoff = each(n, |c| world.runoff[lens.cell(lens.at(c))]);
+        level_hollows(&grid, &hollow, &mut z, &mut stock, &bed);
+        let area = {
+            let flow = run_off(world, &lens, &waters.climate, &z, &runoff);
+            each(n, |c| flow.area[c] as f32)
+        };
+        let tables = &world.tables;
+        // Lakes keep their banks.
+        let dry = each(from.cells(), |k| {
+            let wet = still[k] || from.sides(k).any(|(_, k)| still[k]);
+            if wet { 0.0 } else { tables.part[k] }
+        });
+        for (k, table) in tables.list.iter().enumerate() {
+            let site = Site {
+                seed,
+                grid: &grid,
+                top: &|c| from.between(|k| [world.table_top(k)], lens.at(c))[0],
+                part: &|c| {
+                    let at = lens.at(c);
+                    let near = lens.cell(at);
+                    if tables.which[near] as usize != k + 1 || z[c] <= 0.0 {
+                        return 0.0;
+                    }
+                    from.between(|k| [dry[k]], at)[0]
+                },
+                z: &z,
+                area: &area,
+            };
+            let carved = site.carve(table);
+            // Washes stay open too, or rubble from the cliffs would dam them.
+            for &(c, height) in &carved {
+                let c = c as usize;
+                if area[c] > table.river() {
+                    bed[c] = bed[c].min(height);
+                }
+            }
+            for (c, height) in carved {
+                let c = c as usize;
+                stock[c] = match height - z[c] {
+                    // The beds that stood here carry no old sediment.
+                    more if more > 0.0 => stock[c] * (1.0 - more / 25.0).max(0.0),
+                    more => (stock[c] + more).clamp(0.0, stock[c]),
+                };
+                z[c] = height;
+                // The beds laid down during the run are gone.
+                first[c] = f32::INFINITY;
+            }
+        }
+        drop(area);
         level_hollows(&grid, &hollow, &mut z, &mut stock, &bed);
         let ground = Ground::new(world, &lens);
-        let runoff = each(n, |c| world.runoff[lens.cell(lens.at(c))]);
         let wet = each(n, |c| {
             from.between(|k| [world.wetness(k, waters.climate.mean(k))], lens.at(c))[0]
         });
@@ -347,6 +398,11 @@ impl<'a> Ground<'a> {
                 hot,
                 base,
                 level: world.level,
+                table: world.tables.style(k).and_then(|style| {
+                    let read = |k: usize| [world.tables.part[k], world.table_top(k)];
+                    let [part, top] = lens.from.between(read, at);
+                    (part > 0.05).then_some((style, top))
+                }),
             };
             world.layers.at(lens.grid.place(c), bed, &column)
         })

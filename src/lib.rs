@@ -21,6 +21,7 @@ pub mod relief;
 pub mod rivers;
 pub mod rock;
 pub mod slopes;
+pub mod tables;
 pub mod volcano;
 pub mod world;
 pub mod zones;

@@ -89,7 +89,7 @@ impl Atlas {
         let routes = &flow.routes;
         let stored = &waters.stored;
         let z = waters.z.clone();
-        let sediment = each(n, |c| world.stock[c] + waters.silt[c]);
+        let sediment = each(n, |c| (world.stock[c] + waters.silt[c]).max(0.0));
         let hollow = Routes::new(g, &z).lake;
         let next = each(n, |c| flow.next(c).unwrap_or(c));
         let pool = each(n, |c| routes.lake[c] && stored[c] > POOL);
@@ -266,6 +266,16 @@ impl Atlas {
             "oases",
             vec![springs.len(), 3],
             Values::F64(springs.concat()),
+        );
+        // Centre, radius and style of each tableland.
+        let tables = &world.tables.list;
+        let rows = tables
+            .iter()
+            .flat_map(|t| [t.at[0], t.at[1], t.radius, t.style as f64]);
+        out.put(
+            "tablelands",
+            vec![tables.len(), 4],
+            Values::F64(rows.collect()),
         );
         let history: Vec<f64> = world
             .history
