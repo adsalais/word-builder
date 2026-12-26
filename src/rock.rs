@@ -1,6 +1,7 @@
 //! Kinds of rock, and the layers they form under the map. Metres.
 
 use crate::random::draw;
+use crate::tables;
 use std::f64::consts::PI;
 
 pub struct Kind {
@@ -46,9 +47,13 @@ pub const SCREE: u8 = 13;
 pub const ASH: u8 = 14;
 pub const REGOLITH: u8 = 15;
 pub const MUDSTONE: u8 = 16;
+pub const SHALE: u8 = 17;
+/// Massive sandstone that stands in cliffs.
+pub const CLIFF: u8 = 18;
+pub const CONGLOMERATE: u8 = 19;
 
 /// Append only. The index is stored in the atlas.
-pub const KINDS: [Kind; 17] = [
+pub const KINDS: [Kind; 20] = [
     kind("granite", 0.90, 0.09, 0.67, 0.32),
     kind("basalt", 0.86, 0.18, 0.54, 0.42),
     kind("andesite", 0.76, 0.14, 0.73, 0.47),
@@ -66,6 +71,9 @@ pub const KINDS: [Kind; 17] = [
     kind("ash", 0.10, 0.39, 0.71, 0.64),
     kind("regolith", 0.19, 0.28, 0.52, 0.45),
     kind("mudstone", 0.33, 0.035, 0.86, 0.54),
+    kind("shale", 0.14, 0.03, 0.90, 0.40),
+    kind("massive sandstone", 0.80, 0.42, 0.45, 0.30),
+    kind("conglomerate", 0.86, 0.30, 0.40, 0.25),
 ];
 
 /// Ease of wearing, and permeability, of a rock weathered from 0 to 1.
@@ -91,6 +99,8 @@ pub struct Column {
     pub base: f64,
     /// Height of the sea.
     pub level: f64,
+    /// Style of a tableland, and the top of its beds.
+    pub table: Option<(u8, f64)>,
 }
 
 /// Folded and faulted sedimentary layers over a basement, cut by dykes.
@@ -127,6 +137,9 @@ impl Layers {
                     ANDESITE
                 };
             }
+        }
+        if let Some((style, top)) = column.table {
+            return tables::rock(style, top - z);
         }
         let fault = ((u + 0.42 * v + 185.0 * (v / 513.0).sin() + 0.73 * (z + column.level))
             / 1820.0)

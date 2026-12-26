@@ -6,12 +6,13 @@ use crate::continent::{Continent, MARGIN};
 use crate::crust::{self, Flexure, Folding};
 use crate::flood::{basins, flooded, ocean};
 use crate::fourier::blur;
-use crate::grid::{Grid, add, each, update};
+use crate::grid::{AROUND, Grid, add, each, update};
 use crate::ice::{Ice, WINDOW};
 use crate::rain::{Climate, climate};
 use crate::rivers::{Flow, Routes};
 use crate::rock::{self, Column, Layers};
 use crate::slopes::{Slopes, aquifer, capacity, gravity};
+use crate::tables::{FIRM, RISE, Tables};
 use crate::volcano::{Eruption, run};
 use crate::zones;
 use rayon::prelude::*;
@@ -72,6 +73,7 @@ pub struct World {
     pub grid: Grid,
     land: f64,
     continent: Continent,
+    pub tables: Tables,
     pub(crate) layers: Layers,
     /// Ease of wearing and permeability before layers are known.
     pub(crate) background: Vec<(f64, f64)>,
@@ -131,7 +133,7 @@ pub struct Waters {
     /// Depth of the lakes.
     pub stored: Vec<f64>,
     recharge: Vec<f64>,
-    /// Ground above the sea, and the mud that has levelled it. Only known at the
+    /// Ground above the sea, and how floods have changed it. Only known at the
     /// end of a world.
     pub z: Vec<f64>,
     pub silt: Vec<f64>,
@@ -157,12 +159,16 @@ impl World {
         );
         let grid = Grid::padded(size.0 * 1000, size.1 * 1000, spacing);
         let n = grid.cells();
-        let continent = Continent::new(seed, &grid, land);
+        let lat = zones::latitude(seed, &grid);
+        let mut continent = Continent::new(seed, &grid, land);
+        let tables = Tables::new(seed, &grid, &mut continent, &lat);
         let z = continent.height.clone();
         // Thin oceanic crust moves as a whole, with little folding.
         let root = blur(&z, grid.cols, 30000.0 / grid.h);
         let firm = each(n, |c| {
-            continent.mask[c] * ((root[c] + 120.0) / 1050.0).clamp(0.0, 1.0)
+            continent.mask[c]
+                * ((root[c] + 120.0) / 1050.0).clamp(0.0, 1.0)
+                * (1.0 - 0.9 * tables.part[c])
         });
         let normal: Vec<_> = continent.boundary.iter().map(|b| b.normal).collect();
         let folding = Folding::new(&grid, &normal, &continent.rock, &firm);
@@ -192,7 +198,7 @@ impl World {
             initial: z.clone(),
             z,
             level: 0.0,
-            lat: zones::latitude(seed, &grid),
+            lat,
             temp: zero(),
             stock: zero(),
             water: zero(),
@@ -222,6 +228,7 @@ impl World {
             colluvium: zero(),
             history: Vec::new(),
             continent,
+            tables,
         };
         world.check();
         world.expose();
@@ -260,7 +267,19 @@ impl World {
             hot: if cap < 0 { thick } else { 0.0 },
             base: self.z[c] - self.level - self.stock[c] - thick,
             level: self.level,
+            table: self.table(c),
         }
+    }
+
+    /// Style of the tableland under a cell, and the top of its beds above the
+    /// sea.
+    pub(crate) fn table(&self, c: usize) -> Option<(u8, f64)> {
+        let style = self.tables.style(c).filter(|_| self.tables.part[c] > 0.3);
+        style.map(|style| (style, self.table_top(c)))
+    }
+
+    pub(crate) fn table_top(&self, c: usize) -> f64 {
+        self.tables.top[c] + self.uplift[c] - self.level
     }
 
     /// Find which rock lies at the surface, and how it wears.
@@ -285,7 +304,8 @@ impl World {
         self.rock = rock;
         let now = |c: usize| rock::physical(self.rock[c], self.weathered[c]);
         update(&mut self.erodibility, |c, v| {
-            *v = 0.65 * now(c).0 + 0.35 * self.background[c].0
+            *v =
+                (0.65 * now(c).0 + 0.35 * self.background[c].0) * (1.0 - FIRM * self.tables.part[c])
         });
         update(&mut self.perm, |c, v| {
             *v = 0.65 * now(c).1 + 0.35 * self.background[c].1
@@ -395,6 +415,10 @@ impl World {
     /// Plates push the crust up and fold it, and it sinks under its load.
     fn rise(&mut self, phase: usize) {
         let mut dz = self.continent.forcing(&self.grid, phase);
+        let swell = &self.tables.swell;
+        update(&mut dz, |c, v| {
+            *v = *v * (1.0 - 0.8 * swell[c]) + RISE * swell[c]
+        });
         let (folded, sheared) = self.folding.advance(&dz, &self.z);
         add(&mut self.folds, &folded);
         add(&mut dz, &folded);
@@ -617,7 +641,7 @@ impl World {
     /// epochs, every hollow is a lake that gathers sediment.
     pub fn waters(&self) -> Waters {
         let mut z = self.above_sea();
-        let silt = shallows(&self.grid, &z);
+        let silt = floors(&self.grid, &z);
         add(&mut z, &silt);
         let sky = self.climate(&z, &ocean(&self.grid, &z));
         let loss = |c: usize| self.lake_loss(c, z[c], &sky);
@@ -842,18 +866,63 @@ fn volcanoes(seed: u64, ground: &Grid, a: &Continent) -> (Vec<[f64; 2]>, [f64; 2
     (vents, [x, y], a.motion[boundary(c).owner as usize])
 }
 
-/// Mud that floods lay in the hollows too shallow for a lake.
-fn shallows(grid: &Grid, z: &[f64]) -> Vec<f64> {
+/// What floods and waves do to the hollows: mud fills those too shallow for a
+/// lake, and the floor of the others sinks gently to the middle. On a flat and
+/// bumpy floor, a lake would be a crowd of puddles.
+fn floors(grid: &Grid, z: &[f64]) -> Vec<f64> {
     /// Least depth of a lasting hollow, in metres.
     const DEPTH: f64 = 4.0;
+    /// Fall of the floor from the shore, and its greatest depth.
+    const FALL: f64 = 0.0018;
+    const BOWL: f64 = 14.0;
+    /// Rises between neighbours that waves can level, in metres.
+    const BUMP: f64 = 15.0;
+    let n = z.len();
     let routes = Routes::new(grid, z);
-    let mut silt = vec![0.0; z.len()];
+    let mut silt = vec![0.0; n];
+    let mut lasting = vec![false; n];
     for basin in basins(grid, &routes.lake) {
-        if basin.iter().all(|&c| routes.depth[c] < DEPTH) {
-            basin.iter().for_each(|&c| silt[c] = routes.depth[c]);
+        let deep = basin.iter().any(|&c| routes.depth[c] >= DEPTH);
+        for c in basin {
+            lasting[c] = deep;
+            silt[c] = if deep { 0.0 } else { routes.depth[c] };
         }
     }
-    silt
+    // Way to the shore, by a sweep from each corner.
+    let mut far = each(n, |c| if lasting[c] { f64::INFINITY } else { 0.0 });
+    let relax = |far: &mut [f64], c: usize, sides: std::ops::Range<usize>| {
+        let (i, j) = (c / grid.cols, c % grid.cols);
+        for k in sides {
+            if let Some(other) = grid.near(i, j, AROUND[k]) {
+                far[c] = far[c].min(far[other] + grid.reach(k));
+            }
+        }
+    };
+    (0..n).for_each(|c| relax(&mut far, c, 0..4));
+    (0..n).rev().for_each(|c| relax(&mut far, c, 4..8));
+    let mut floor = z.to_vec();
+    for _ in 0..4 * grid.detail() {
+        let before = floor.clone();
+        update(&mut floor, |c, v| {
+            if !lasting[c] {
+                return;
+            }
+            let near = grid.sides(c).map(|(_, k)| k).filter(|&k| lasting[k]);
+            let (mut sum, mut all) = (*v, 1.0);
+            for k in near.filter(|&k| (before[k] - *v).abs() < BUMP) {
+                sum += before[k];
+                all += 1.0;
+            }
+            *v = sum / all;
+        });
+    }
+    each(n, |c| {
+        if lasting[c] {
+            floor[c] - z[c] - (FALL * far[c]).min(BOWL)
+        } else {
+            silt[c]
+        }
+    })
 }
 
 /// Bring the water of a lake to one level.
