@@ -17,6 +17,8 @@ pub struct Sky {
     pub stage: f64,
     pub slope: f64,
     pub lakeside: f64,
+    pub maritime: f64,
+    pub calm: f64,
     pub blend: f64,
 }
 
@@ -76,11 +78,22 @@ impl Life {
                 let s = &self.sky[k];
                 let [summer, winter] = s.rain;
                 [
-                    s.temp, s.lat, summer, winter, s.stage, s.slope, s.lakeside, s.blend,
+                    s.temp, s.lat, summer, winter, s.stage, s.slope, s.lakeside, s.maritime,
+                    s.calm, s.blend,
                 ]
             };
-            let [temp, lat, summer, winter, stage, slope, lakeside, blend] =
-                self.grid.between(near, at);
+            let [
+                temp,
+                lat,
+                summer,
+                winter,
+                stage,
+                slope,
+                lakeside,
+                maritime,
+                calm,
+                blend,
+            ] = self.grid.between(near, at);
             let Traits { shore, salt, swamp } = self.traits[lens.cell(at)];
             let z = relief.z[c];
             let icy = relief.ice[c] > ICE;
@@ -101,6 +114,8 @@ impl Life {
                 beside: beside[c] as f64,
                 swamp,
                 lakeside,
+                maritime,
+                calm,
                 blend,
             }
             .biome()

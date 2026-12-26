@@ -30,29 +30,31 @@ fn lakes(grid: &Grid, flow: &Flow) -> (Vec<Vec<usize>>, Vec<u32>) {
 pub struct Air {
     /// 1 on the water, falling to 0 away from it. Large lakes reach further.
     pub near: Vec<f64>,
+    /// How much the lake steadies the seasons, less than the sea does.
+    pub calm: Vec<f64>,
     /// Rain that the lake adds, in metres a year.
     pub rain: Vec<f64>,
 }
 
-/// `temp` is the mean at the ground.
-pub fn air(grid: &Grid, z: &[f64], flow: &Flow, lat: &[f64], temp: &[f64]) -> Air {
-    /// Part of what the air could drink that falls again on the shore of a
-    /// large lake.
-    const SHARE: f64 = 0.32;
+/// Spreads the air of some places over the land. `from` numbers those places from
+/// 1, and becomes the place whose air reaches each cell. Returns how far it has
+/// come, over the `reach` of the place, up to `end`.
+fn drift(
+    grid: &Grid,
+    z: &[f64],
+    lat: &[f64],
+    sea: &[bool],
+    from: &mut [u32],
+    reach: impl Fn(u32) -> f64,
+    end: f32,
+) -> Vec<f32> {
     /// Height that counts for as much as a kilometre on the flat.
     const CLIMB: f64 = 40.0;
-    /// Where the influence ends, in reaches of the lake.
-    const END: f32 = 1.8;
-    let n = z.len();
-    let (all, which) = lakes(grid, flow);
-    let area = |k: u32| all[k as usize - 1].len() as f64 * grid.h * grid.h / 1e6;
-    let reach = |k: u32| 1000.0 * (2.0 + 1.1 * area(k).sqrt());
-    let mut far = vec![f32::INFINITY; n];
-    let mut from = which.clone();
+    let mut far = vec![f32::INFINITY; z.len()];
     let mut heap = BinaryHeap::new();
-    for c in (0..n).filter(|&c| which[c] > 0) {
+    for c in (0..z.len()).filter(|&c| from[c] > 0) {
         far[c] = 0.0;
-        if grid.sides(c).any(|(_, k)| which[k] == 0) {
+        if grid.sides(c).any(|(_, k)| from[k] == 0) {
             heap.push(Reverse((0u32, c as u32)));
         }
     }
@@ -67,28 +69,61 @@ pub fn air(grid: &Grid, z: &[f64], flow: &Flow, lat: &[f64], temp: &[f64]) -> Ai
             let step = grid.reach(k);
             // The air goes further down the wind, and hardly climbs.
             let along = ((east - west) * x as f64 + (north - south) * y as f64) * grid.h / step;
-            let climb = (z[to] - z[c]).max(0.0) * 1000.0 / CLIMB;
+            let climb = (z[to] - z[c].max(0.0)).max(0.0) * 1000.0 / CLIMB;
             let way = step * (1.0 - 0.8 * along) + climb;
             let then = now + (way / reach(from[c])) as f32;
-            if then < far[to] && then < END && !flow.routes.sea[to] {
+            if then < far[to] && then < end && !sea[to] {
                 far[to] = then;
                 from[to] = from[c];
                 heap.push(Reverse((then.to_bits(), to as u32)));
             }
         }
     }
+    far
+}
+
+/// How much the sea steadies the seasons: 1 on the shore, falling to 0 inland and
+/// behind the mountains.
+pub fn maritime(grid: &Grid, z: &[f64], sea: &[bool], lat: &[f64]) -> Vec<f64> {
+    /// Way over which it falls by a factor of 2.7, on the flat and without wind.
+    const REACH: f64 = 45000.0;
+    let mut from = each(z.len(), |c| sea[c] as u32);
+    let far = drift(grid, z, lat, sea, &mut from, |_| REACH, 6.0);
+    each(z.len(), |c| (-far[c] as f64).exp())
+}
+
+/// `temp` is the mean at the ground.
+pub fn air(grid: &Grid, z: &[f64], flow: &Flow, lat: &[f64], temp: &[f64]) -> Air {
+    /// Part of what the air could drink that falls again on the shore of a
+    /// large lake.
+    const SHARE: f64 = 0.32;
+    /// Hold of a large lake on the seasons, 1 for the sea.
+    const CALM: f64 = 0.5;
+    /// Where the influence ends, in reaches of the lake.
+    const END: f32 = 1.8;
+    let n = z.len();
+    let (all, mut from) = lakes(grid, flow);
+    let area = |k: u32| all[k as usize - 1].len() as f64 * grid.h * grid.h / 1e6;
+    let reach = |k: u32| 1000.0 * (2.0 + 1.1 * area(k).sqrt());
+    let far = drift(grid, z, lat, &flow.routes.sea, &mut from, reach, END);
     let near = each(n, |c| {
         let t = far[c] as f64;
         if t.is_finite() { (-2.5 * t).exp() } else { 0.0 }
     });
-    let rain = each(n, |c| {
+    // Small lakes change little beyond their shore.
+    let weight = each(n, |c| {
         if near[c] == 0.0 {
             return 0.0;
         }
-        let size = (area(from[c]) / 200.0).sqrt().clamp(0.1, 1.0);
-        SHARE * size * near[c] * zones::evaporation(0.0, temp[c]).0
+        near[c] * (area(from[c]) / 200.0).sqrt().clamp(0.1, 1.0)
     });
-    Air { near, rain }
+    Air {
+        rain: each(n, |c| {
+            SHARE * weight[c] * zones::evaporation(0.0, temp[c]).0
+        }),
+        calm: each(n, |c| CALM * weight[c]),
+        near,
+    }
 }
 
 /// Where rivers enter a lake: their last cell on land, and the first in the water.
