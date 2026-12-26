@@ -1,10 +1,10 @@
 //! A whole small world, on the coarsest grid.
 
 use world_builder::atlas::{Atlas, Values};
-use world_builder::biomes::{BIOMES, OCEAN, SEA_ICE};
+use world_builder::biomes::{BIOMES, CORAL_REEF, OCEAN, SEA_ICE};
 use world_builder::relief::Relief;
 use world_builder::world::{Settings, World, YEAR};
-use world_builder::{dunes, wonders};
+use world_builder::{dunes, reefs, wonders};
 
 fn grown(seed: u64, epochs: usize) -> Atlas {
     let mut world = World::new(&Settings {
@@ -115,10 +115,11 @@ fn the_fine_relief_keeps_the_world_and_its_rivers() {
         let wet = relief.sea[c] || water[c] > 0.0 || relief.flow[c] > 1.0;
         assert!(sand == 0.0 || sand > 0.0 && !wet);
     }
+    reefs::raise(&life, &mut relief);
     let biome = life.biomes(&relief);
 
     for (c, &kind) in biome.iter().enumerate() {
-        assert_eq!([OCEAN, SEA_ICE].contains(&kind), relief.sea[c]);
+        assert_eq!([OCEAN, SEA_ICE, CORAL_REEF].contains(&kind), relief.sea[c]);
     }
     let kinds: std::collections::HashSet<u8> = biome.into_iter().collect();
     assert!(kinds.len() > 5, "{kinds:?}");

@@ -9,7 +9,9 @@ use crate::flood::{basins, flooded, ocean};
 use crate::fourier::blur;
 use crate::grid::{AROUND, Grid, add, each, update};
 use crate::ice::{Ice, WINDOW};
+use crate::plants;
 use crate::rain::{Climate, climate};
+use crate::reefs::{self, Chain};
 use crate::rivers::{Flow, Routes};
 use crate::rock::{self, Column, Layers};
 use crate::shores;
@@ -85,6 +87,9 @@ pub struct World {
     vents: Vec<[f64; 2]>,
     hot: [f64; 2],
     hot_motion: [f64; 2],
+
+    pub chain: Chain,
+
     epoch: usize,
     datum: f64,
     dryness: f64,
@@ -104,6 +109,8 @@ pub struct World {
     pub ground: Vec<f64>,
     pub springs: Vec<f64>,
     pub waves: Vec<f64>,
+    /// How plants hold the ground, 0.5 where they change nothing.
+    roots: Vec<f64>,
     pub ice: Ice,
     pub beds: Beds,
     pub rock: Vec<u8>,
@@ -172,6 +179,7 @@ impl World {
         let mut continent = Continent::new(seed, &grid, land);
         let tables = Tables::new(seed, &grid, &mut continent, &lat);
         let fjords = Fjords::new(seed, &grid, &continent, &lat);
+        let chain = reefs::chain(seed, &grid, &mut continent, &lat);
         let z = continent.height.clone();
         // Thin oceanic crust moves as a whole, with little folding.
         let root = blur(&z, grid.cols, 30000.0 / grid.h);
@@ -200,6 +208,7 @@ impl World {
             vents,
             hot,
             hot_motion,
+            chain,
             epoch: 0,
             datum: 0.0,
             dryness: 0.5,
@@ -215,6 +224,8 @@ impl World {
             ground: zero(),
             springs: zero(),
             waves: zero(),
+
+            roots: vec![0.5; n],
             ice: Ice::new(n),
             beds: Beds::new(n),
             rock: Vec::new(),
@@ -241,6 +252,11 @@ impl World {
             tables,
             fjords,
         };
+        if !world.chain.lava.is_empty() {
+            let old = &world.chain.lava;
+            world.beds.erupt(0, &mut world.stock, old, &vec![true; n]);
+            world.lava = old.clone();
+        }
         world.check();
         world.expose();
         world
@@ -420,7 +436,19 @@ impl World {
         }
         let cost = |t: &(f64, f64)| (t.1.abs(), t.0.abs());
         trials.sort_by(|a, b| cost(a).partial_cmp(&cost(b)).unwrap());
-        self.datum += trials[0].0;
+        let shift = trials[0].0;
+        self.datum += shift;
+        if self.chain.lava.is_empty() {
+            return;
+        }
+        // Coral takes its lime from the sea, so it counts as uplift.
+        let dz = each(self.z.len(), |c| {
+            let depth = self.datum - shift - self.z[c];
+            self.chain.coral(c, shift, self.initial[c], depth)
+        });
+        self.beds.tilt(&self.grid, &dz, None);
+        add(&mut self.uplift, &dz);
+        add(&mut self.z, &dz);
     }
 
     /// Plates push the crust up and fold it, and it sinks under its load.
@@ -488,13 +516,25 @@ impl World {
             add(&mut pulse, &hot);
             hot = run(&self.grid, &self.z, hot);
         }
+        let mut isle = vec![0.0; self.z.len()];
+        if let Some(at) = self.chain.vent.filter(|_| k % 5 == 3) {
+            any = true;
+            Eruption {
+                at,
+                height: 130.0,
+                vent: HOT_SPOT + 1,
+                epoch: k as u64,
+            }
+            .pour(self.seed, &self.grid, &mut isle);
+            isle = run(&self.grid, &self.z, isle);
+        }
         if !any {
             return;
         }
         let mut lava = run(&self.grid, &self.z, pulse);
-        update(&mut lava, |c, v| *v *= self.continent.mask[c]);
+        update(&mut lava, |c, v| *v = *v * self.continent.mask[c] + isle[c]);
         let hot = each(lava.len(), |c| {
-            hot[c] * self.continent.mask[c] > lava[c] * 0.5
+            hot[c] * self.continent.mask[c] + isle[c] > lava[c] * 0.5
         });
         self.beds.erupt(k as u16, &mut self.stock, &lava, &hot);
         add(&mut self.z, &lava);
@@ -550,6 +590,14 @@ impl World {
             &mut self.ground,
             DT,
         );
+        self.roots = each(n, |c| {
+            if routes.sea[c] {
+                return 0.5;
+            }
+            let temp = zones::at_ground(self.temp[c], z[c], self.lat[c]);
+            let (_, roots) = plants::cover(sky.mean(c), temp, self.lat[c]);
+            0.5 + (roots - 0.5) * (-self.ice.depth[c] / 5.0).exp()
+        });
         self.runoff = liquid;
         self.infiltration = each(n, |c| {
             self.perm[c].min((capacity(self.perm[c]) - self.ground[c]).max(0.0) / DT)
@@ -744,7 +792,8 @@ impl World {
         });
         let power = each(n, |c| {
             // Against a river of 0.4 m of runoff a year.
-            0.19 * (500.0 / grid.h) * (flow.q[c] / 400000.0).sqrt() * self.erodibility[c]
+            let hold = plants::hold(self.roots[c], flow.q[c] / YEAR);
+            0.19 * (500.0 / grid.h) * (flow.q[c] / 400000.0).sqrt() * self.erodibility[c] * hold
         });
         let eroded = flow.incision(&grid, &z, &power, 60.0);
         add(&mut self.river_cut, &eroded);
@@ -760,7 +809,7 @@ impl World {
             if lake[c] {
                 routes.depth[c].min(14.0)
             } else {
-                8.0 * (-slope[c].0.hypot(slope[c].1) / 0.012).exp()
+                8.0 * plants::trap(self.roots[c]) * (-slope[c].0.hypot(slope[c].1) / 0.012).exp()
             }
         });
         let mut load = eroded.clone();
@@ -845,6 +894,7 @@ impl World {
                 steep: 1.0,
                 creep: self.grid.detail().pow(2) as f64,
             },
+            &|c| self.roots[c],
         );
         update(kept, |c, v| {
             *v = v.min(before[c] - moved.slides[c] - moved.creep[c])
@@ -866,7 +916,7 @@ impl World {
             };
             let kind = &rock::KINDS[self.rock[c] as usize];
             let frost = (-((self.temp[c] - 0.006 * self.z[c]) / 5.0).powi(2)).exp();
-            let rate = kind.chemical + frost * kind.frost;
+            let rate = kind.chemical * plants::rot(self.roots[c]) + frost * kind.frost;
             *v += (1.0 - *v) * bare * 0.035 * wet / (1.0 + wet) * rate;
             *v *= (-cut[c].max(0.0) / 3.0).exp();
         });

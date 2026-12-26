@@ -235,14 +235,15 @@ impl Towers {
                 list.iter()
                     .all(|g| (g.at[0] - x).hypot(g.at[1] - y) > g.radius + radius + 25000.0)
             };
-            // Among good places, luck decides.
+            // Among good places, luck decides. It never prefers one that does not fit.
             let best = grid
                 .core()
                 .filter(far)
                 .map(|c| (score(kind, c), c))
                 .max_by(|a, b| {
                     let luck = |v: &(f64, usize)| v.0 * (1.0 + 0.3 * luck[v.1]);
-                    luck(a).total_cmp(&luck(b))
+                    let fit = |v: &(f64, usize)| v.0 > LEAST;
+                    fit(a).cmp(&fit(b)).then(luck(a).total_cmp(&luck(b)))
                 });
             let Some((score, c)) = best else { continue };
             let (x, y) = grid.place(c);
