@@ -4,6 +4,7 @@ use world_builder::atlas::{Atlas, Values};
 use world_builder::biomes::{BIOMES, OCEAN, SEA_ICE};
 use world_builder::relief::Relief;
 use world_builder::world::{Settings, World, YEAR};
+use world_builder::{dunes, wonders};
 
 fn grown(seed: u64, epochs: usize) -> Atlas {
     let mut world = World::new(&Settings {
@@ -79,7 +80,7 @@ fn the_fine_relief_keeps_the_world_and_its_rivers() {
         ..Settings::new(42)
     });
     (0..12).for_each(|_| _ = world.step());
-    let relief = Relief::new(&world, 1000);
+    let mut relief = Relief::new(&world, 1000);
     let above = |z: &[f64]| {
         let land: Vec<f64> = z.iter().copied().filter(|v| *v > 0.0).collect();
         (
@@ -104,11 +105,22 @@ fn the_fine_relief_keeps_the_world_and_its_rivers() {
             .chain(&relief.sediment)
             .all(|v| *v >= 0.0)
     );
-    let biome = Atlas::new(&world).life.biomes(&relief);
+    let life = Atlas::new(&world).life;
+    let before = relief.z.clone();
+    dunes::raise(&life, &mut relief);
+    let water = relief.water.clone();
+    wonders::raise(&life, &mut relief);
+    for (c, &sand) in relief.sand.iter().enumerate() {
+        assert_eq!(relief.z[c], before[c] + sand);
+        let wet = relief.sea[c] || water[c] > 0.0 || relief.flow[c] > 1.0;
+        assert!(sand == 0.0 || sand > 0.0 && !wet);
+    }
+    let biome = life.biomes(&relief);
+
     for (c, &kind) in biome.iter().enumerate() {
         assert_eq!([OCEAN, SEA_ICE].contains(&kind), relief.sea[c]);
     }
     let kinds: std::collections::HashSet<u8> = biome.into_iter().collect();
     assert!(kinds.len() > 5, "{kinds:?}");
-    assert_eq!(relief.z, Relief::new(&world, 1000).z);
+    assert_eq!(before, Relief::new(&world, 1000).z);
 }

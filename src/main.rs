@@ -4,6 +4,7 @@ use std::process::exit;
 use world_builder::atlas::Atlas;
 use world_builder::relief::Relief;
 use world_builder::world::{Settings, World};
+use world_builder::{dunes, wonders};
 
 const USAGE: &str = "\
 world-builder [options]
@@ -77,8 +78,10 @@ fn main() {
     let picture = out.with_extension("png");
 
     if fine > 0 {
-        let relief = Relief::new(&world, fine);
+        let mut relief = Relief::new(&world, fine);
         drop(world);
+        dunes::raise(&atlas.life, &mut relief);
+        wonders::raise(&atlas.life, &mut relief);
         let biome = atlas.life.biomes(&relief);
         written(&picture, relief.draw(&picture, &biome, &atlas.life.oases));
         atlas.refine(relief, &biome);
