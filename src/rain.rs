@@ -146,7 +146,7 @@ pub fn climate(
     });
     let seasons = [zones::SHIFT, -zones::SHIFT].map(|shift| {
         // In northern summer the belts move north. The thermal equator stays on
-        // the map, so both seasons rain at its southern edge.
+        // the map, so both seasons rain around it.
         let local = |c: usize| {
             let lat = north[c];
             let blend = ((lat - 12.0) / 12.0).clamp(0.0, 1.0);

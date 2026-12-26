@@ -89,10 +89,18 @@ impl Atlas {
         let n = g.cells();
         let (mut waters, swamps) = world.shores();
         // Damp air around the lakes.
-        let ground = each(n, |c| {
-            zones::at_ground(world.temp[c], waters.z[c], world.lat[c])
+        let maritime = shores::maritime(g, &waters.z, &waters.flow.routes.sea, &world.lat);
+        let temp = each(n, |c| {
+            world.temp[c] + zones::inland_warmth(world.lat[c], maritime[c])
         });
+        let ground = each(n, |c| zones::at_ground(temp[c], waters.z[c], world.lat[c]));
         let air = shores::air(g, &waters.z, &waters.flow, &world.lat, &ground);
+        // Large lakes steady the seasons as well.
+        let calm = each(n, |c| 1.0 - (1.0 - maritime[c]) * (1.0 - air.calm[c]));
+        let temp = each(n, |c| {
+            world.temp[c] + zones::inland_warmth(world.lat[c], calm[c])
+        });
+        let ground = each(n, |c| zones::at_ground(temp[c], waters.z[c], world.lat[c]));
         for season in &mut waters.climate.rain {
             crate::grid::add(season, &air.rain);
         }
@@ -148,12 +156,14 @@ impl Atlas {
             .collect();
         let blend = each(n, |c| 0.28 * blend[0][c] + 0.16 * blend[1][c]);
         let sky = each(n, |c| Sky {
-            temp: world.temp[c],
+            temp: temp[c],
             lat: world.lat[c],
             rain: [rain[0][c], rain[1][c]],
             stage: stage[c],
             slope: slope[c].0.hypot(slope[c].1),
             lakeside: air.near[c],
+            maritime: maritime[c],
+            calm: calm[c],
             blend: blend[c],
         });
         let traits = each(n, |c| Traits {
@@ -184,6 +194,8 @@ impl Atlas {
                     .fold(0.0, f64::max),
                 swamp: swamps[c],
                 lakeside: air.near[c],
+                maritime: maritime[c],
+                calm: calm[c],
                 blend: blend[c],
             }
             .biome()

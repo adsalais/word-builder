@@ -35,9 +35,10 @@ pub const FERTILE_VALLEY: u8 = 18;
 pub const SEA_ICE: u8 = 19;
 pub const SWAMP: u8 = 20;
 pub const GLACIER: u8 = 21;
+pub const SEMI_DESERT: u8 = 22;
 
 /// Append only. The index is stored in the atlas.
-pub const BIOMES: [Biome; 22] = [
+pub const BIOMES: [Biome; 23] = [
     biome("ocean", [19, 59, 86]),
     biome("lake", [59, 164, 203]),
     biome("ice", [238, 246, 250]),
@@ -60,6 +61,7 @@ pub const BIOMES: [Biome; 22] = [
     biome("sea ice", [206, 224, 234]),
     biome("swamp", [112, 98, 62]),
     biome("glacier", [176, 212, 232]),
+    biome("semi-desert", [214, 158, 98]),
 ];
 
 /// One cell as the plants see it.
@@ -89,6 +91,10 @@ pub struct Place {
     pub swamp: bool,
     /// 1 at a lake, falling to 0 away from it, further from a large one.
     pub lakeside: f64,
+    /// Influence of the sea, from 1 on the shore to 0 inland.
+    pub maritime: f64,
+    /// Influence of the sea and of the large lakes on the seasons.
+    pub calm: f64,
     /// A small noise that interlaces neighbouring biomes at their border.
     pub blend: f64,
 }
@@ -104,12 +110,14 @@ impl Place {
         } = *self;
         let [summer, winter] = self.rain;
         let total = (summer + winter) / 2.0;
-        // A lake keeps some of the summer for the winter.
-        let cold = temp - zones::swing(lat) * (1.0 - 0.3 * self.lakeside);
-        let warm = temp + zones::swing(lat) + 3.0 * blend;
+        // Open water keeps some of the summer for the winter.
+        let swing = zones::swing(lat) * zones::steadied(self.calm);
+        let cold = temp - swing;
+        let warm = temp + swing + 3.0 * blend;
         let potential = zones::evaporation(total, temp).0;
         let wet = total / potential.max(0.05) * blend.exp();
         let desert = wet < zones::DESERT;
+        let coastal = self.maritime + 0.4 * blend;
         let dry = wet < 0.4;
 
         // From what overrides everything down to what grows by default.
@@ -162,7 +170,19 @@ impl Place {
         if temp < 5.0 && wet >= 0.3 {
             return TAIGA;
         }
-        if cold > 15.0 && !desert {
+        // Dry summers and mild winters, near the sea only.
+        let mild = cold > 5.0 && temp > 14.0 && lat > 24.0;
+        if coastal > 0.42 && mild && summer < 0.52 * winter && !desert && wet < 1.3 {
+            return MEDITERRANEAN;
+        }
+        if desert {
+            return if temp > 17.0 { HOT_DESERT } else { COLD_DESERT };
+        }
+        // Savanna thins out to thorn bushes on sand before the desert.
+        if temp > 17.0 && wet < 0.36 {
+            return SEMI_DESERT;
+        }
+        if cold > 15.0 {
             return if wet >= 0.95 && summer.min(winter) > 0.7 {
                 RAINFOREST
             } else if wet >= 0.62 {
@@ -171,15 +191,11 @@ impl Place {
                 SAVANNA
             };
         }
-        if temp > 17.0 && desert {
-            return HOT_DESERT;
-        }
-        if summer < 0.62 * winter && cold > 2.0 && wet > zones::DESERT && wet < 1.3 {
-            return MEDITERRANEAN;
-        }
-        if desert {
-            COLD_DESERT
-        } else if wet < 0.62 {
+        // Far from the sea, drought opens the forest: savanna where it is hot,
+        // steppe where winters are cold. Sea air keeps the coast green.
+        if wet < 0.56 && temp > 18.0 {
+            SAVANNA
+        } else if wet < 0.56 && coastal < 0.3 {
             STEPPE
         } else if total > 1.35 {
             TEMPERATE_RAINFOREST
@@ -279,6 +295,8 @@ mod tests {
         beside: 0.0,
         swamp: false,
         lakeside: 0.0,
+        maritime: 0.5,
+        calm: 0.5,
         blend: 0.0,
     };
 
@@ -292,6 +310,12 @@ mod tests {
         };
         assert_eq!(PLAIN.biome(), TEMPERATE_FOREST);
         assert_eq!(hot.biome(), HOT_DESERT);
+        let grown = |rain: f64| Place {
+            rain: [rain; 2],
+            ..hot
+        };
+        assert_eq!(grown(0.5).biome(), SEMI_DESERT);
+        assert_eq!(grown(0.8).biome(), SAVANNA);
         assert_eq!(
             Place {
                 river: 300.0,
@@ -314,6 +338,28 @@ mod tests {
             .biome(),
             SWAMP
         );
+        let coast = Place {
+            temp: 17.0,
+            lat: 36.0,
+            rain: [0.25, 0.9],
+            maritime: 0.9,
+            ..PLAIN
+        };
+        assert_eq!(coast.biome(), MEDITERRANEAN);
+        let inland = Place {
+            maritime: 0.1,
+            temp: 19.0,
+            ..coast
+        };
+        assert_eq!(inland.biome(), SAVANNA);
+        let plain = |maritime| Place {
+            maritime,
+            temp: 9.0,
+            rain: [0.3; 2],
+            ..PLAIN
+        };
+        assert_eq!(plain(0.1).biome(), STEPPE);
+        assert_eq!(plain(0.8).biome(), TEMPERATE_FOREST);
         let equator = Place {
             temp: 26.0,
             lat: 2.0,

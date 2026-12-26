@@ -12,8 +12,8 @@ Diverse and surprising landscapes matter more than physical accuracy.
   `fjords.rs` raises highlands on cold coasts, then cuts the troughs of old
   glaciers through them and lets the glaciers of today flow down.
   `life.rs` finds the biomes of the fine relief.
-  `shores.rs` gives lakes their deltas, swamps and damp air, once the epochs
-  are over.
+  `shores.rs` gives lakes their deltas and swamps, and spreads the air of the
+  sea and the lakes over the land, once the epochs are over.
 - `worlds/`: atlases and pictures made by the Rust version, not in git.
 - `experiments/`: the Python prototype the Rust was ported from. It is kept but
   no longer updated: the Rust has moved on, and the same seed gives another

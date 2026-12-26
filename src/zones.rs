@@ -1,11 +1,12 @@
 //! Climate by latitude: warmth, rain belts and winds. A compressed planet with
-//! the equator at the southern edge. Artistic presets, not a climate model.
+//! the equator near the southern edge. Artistic presets, not a climate model.
 //! Degrees, Celsius, metres of water per year.
 
 use crate::grid::Grid;
 
-/// Latitudes of the southern and northern edges of the map.
-pub const LATITUDES: (f64, f64) = (0.0, 72.0);
+/// Latitudes of the southern and northern edges of the map. The rainforests grow
+/// on both sides of the equator.
+pub const LATITUDES: (f64, f64) = (-7.0, 72.8);
 /// Land north of this stays under ice, about the last 80 km.
 pub const CAP: f64 = 67.5;
 pub const LAPSE: f64 = 0.0065;
@@ -18,7 +19,11 @@ pub const SHIFT: f64 = 8.0;
 /// Rain over evaporation below which a land is a desert.
 pub const DESERT: f64 = 0.24;
 
-/// Latitude of each cell, bent so that biomes do not end on ruled lines.
+/// Degrees that the middle latitudes gain over an even scale.
+const TEMPERATE: f64 = 4.0;
+
+/// Latitude of each cell, positive on both sides of the equator. Bent, so that
+/// biomes do not end on ruled lines.
 pub fn latitude(seed: u64, grid: &Grid) -> Vec<f64> {
     let (south, north) = LATITUDES;
     let side = (grid.rows - 2 * grid.pad) as f64 * grid.h;
@@ -29,7 +34,10 @@ pub fn latitude(seed: u64, grid: &Grid) -> Vec<f64> {
     grid.each(|i, j| {
         let c = i * grid.cols + j;
         let flat = south + (north - south) * (grid.y(i) / side).clamp(0.0, 1.0);
-        (flat + 4.5 * broad[c] + 1.8 * fine[c]).max(0.0)
+        // Temperate lands begin further south than on an even scale. The equator
+        // and the ice cap stay in place.
+        let flat = flat + TEMPERATE * bump(flat, 38.0, 14.0);
+        (flat + 4.5 * broad[c] + 1.8 * fine[c]).abs()
     })
 }
 
@@ -50,6 +58,18 @@ pub fn at_ground(sea: f64, z: f64, lat: f64) -> f64 {
 /// Half the difference between the summer and winter means.
 pub fn swing(lat: f64) -> f64 {
     1.0 + 0.15 * lat
+}
+
+/// Mean warmth that the land gains far from open water, which has the influence
+/// `calm` from 0 to 1. Lost instead towards the poles.
+pub fn inland_warmth(lat: f64, calm: f64) -> f64 {
+    let warm = 3.5 * ((42.0 - lat) / 14.0).clamp(-0.5, 1.0);
+    warm * (lat / 25.0).clamp(0.2, 1.0) * (1.0 - calm)
+}
+
+/// What the influence of open water makes of `swing`.
+pub fn steadied(calm: f64) -> f64 {
+    1.3 - 0.45 * calm
 }
 
 pub fn bump(lat: f64, centre: f64, width: f64) -> f64 {
