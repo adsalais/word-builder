@@ -346,6 +346,9 @@ Python, only when `experiments/` changes:
 The Python suite takes about 5 minutes. Run the test file concerned while
 working, the whole suite at the end. Look at the picture before believing a number.
 
+Files of a trial (pictures, worlds, scripts, old builds) go to `target/trial`. Empty that
+folder once done with the trial: old worlds had filled it with gigabytes.
+
 ## Profiling
 
 Profile the code when speed matters, rather than guess what is slow. Debug
