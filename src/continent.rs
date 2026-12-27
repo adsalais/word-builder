@@ -1,17 +1,29 @@
 //! The map before the first epoch: plates, relief and the first shoreline.
 
-use crate::flood::ocean_beyond;
+use crate::flood::{basins, ocean_beyond};
 use crate::fourier::blur;
 use crate::grid::{Grid, WIDE, each, ramp, side};
 use crate::noise::Noise;
 use crate::plates::{Boundary, PLATES, collide};
 use crate::random::Random;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::f64::consts::PI;
 
 /// Metres of guaranteed ocean inside each edge.
 pub const MARGIN: f64 = 16000.0;
 /// Depth of water that keeps a bay open for the whole run.
 const STRAIT: f64 = 200.0;
+/// Area in square metres from which a closed basin is an inland sea, not a plain.
+const INLAND: f64 = 1.5e10;
+/// The longest way through land and shallows that joins one to the ocean, and the highest
+/// ground on it.
+const LONGEST: f64 = 200000.0;
+const HIGHEST: f64 = 400.0;
+/// Half the width of the strait, and its depth in the middle: with less of either, the
+/// low sea of the ice age and the mud of rivers close it.
+const WIDTH: f64 = 18000.0;
+const DEEP: f64 = 600.0;
 
 pub struct Continent {
     pub height: Vec<f64>,
@@ -252,6 +264,7 @@ struct Shore {
     height: Vec<f64>,
     sea: Vec<bool>,
     folds: Vec<f64>,
+    strait: Option<Vec<f64>>,
 }
 
 impl Continent {
@@ -326,14 +339,24 @@ impl Continent {
             let (mut height, folds): (Vec<f64>, Vec<f64>) = cells.into_iter().unzip();
             // A closed basin below sea level would become a huge lake, as would a
             // bay behind a strait that uplift and the glacial lowstand can close.
-            // Old basins are full of sediment, so start them as low plains.
-            let sea = ocean_beyond(grid, &height, STRAIT);
+            // Old basins are full of sediment, so start them as low plains. The largest
+            // are seas of their own: a small change of the map must not empty them.
+            let mut sea = ocean_beyond(grid, &height, STRAIT);
+            let strait = open_seas(grid, &mut height, &sea);
+            if strait.is_some() {
+                sea = ocean_beyond(grid, &height, STRAIT);
+            }
             for (z, sea) in height.iter_mut().zip(&sea) {
                 if !sea && *z < 0.0 {
                     *z *= -0.25;
                 }
             }
-            Shore { height, sea, folds }
+            Shore {
+                height,
+                sea,
+                folds,
+                strait,
+            }
         };
         let share = |s: &Shore| {
             grid.core().filter(|&c| !s.sea[c]).count() as f64 / grid.core().count() as f64
@@ -351,6 +374,12 @@ impl Continent {
         let (low, high) = (shape(low), shape(high));
         let miss = |s: &Shore| (share(s) - land).abs();
         let shore = if miss(&high) < miss(&low) { high } else { low };
+
+        // A strait is a rift: no range rises across it.
+        let mut mask = mask;
+        if let Some(strait) = &shore.strait {
+            crate::grid::update(&mut mask, |c, v| *v *= 1.0 - strait[c]);
+        }
 
         let phase = [g(113, 72000.0), g(114, 24000.0)];
         let strength = [g(115, 100000.0), g(116, 42000.0)];
@@ -397,6 +426,79 @@ impl Continent {
             72.0 * load[c] * self.mask[c] * self.strength[c]
         })
     }
+}
+
+/// Cuts a strait from each large basin to the ocean, along the lowest way, if there is a short
+/// one. Returns how much of each cell is strait, from 0 to 1, if any was cut.
+fn open_seas(grid: &Grid, z: &mut [f64], sea: &[bool]) -> Option<Vec<f64>> {
+    let closed = each(z.len(), |c| z[c] <= 0.0 && !sea[c]);
+    let mut ways = Vec::new();
+    for basin in basins(grid, &closed) {
+        if (basin.len() as f64) * grid.h * grid.h < INLAND {
+            continue;
+        }
+        if let Some(way) = way_out(grid, z, sea, &basin) {
+            ways.extend(way);
+        }
+    }
+    (!ways.is_empty()).then(|| dig(grid, z, &ways))
+}
+
+/// The easiest way from the deep part of a basin to that of the ocean: high ground counts for
+/// more than its length.
+fn way_out(grid: &Grid, z: &[f64], sea: &[bool], basin: &[usize]) -> Option<Vec<usize>> {
+    let mut far = vec![f64::INFINITY; z.len()];
+    let mut from = vec![usize::MAX; z.len()];
+    let mut heap = BinaryHeap::new();
+    for &c in basin.iter().filter(|&&c| z[c] <= -STRAIT) {
+        far[c] = 0.0;
+        heap.push(Reverse((0u64, c)));
+    }
+    // Bits of positive numbers sort like the numbers.
+    while let Some(Reverse((bits, c))) = heap.pop() {
+        let here = f64::from_bits(bits);
+        if here > far[c] {
+            continue;
+        }
+        if sea[c] && z[c] <= -DEEP {
+            let mut way = vec![c];
+            while from[way[way.len() - 1]] != usize::MAX {
+                way.push(from[way[way.len() - 1]]);
+            }
+            let long = way.iter().filter(|&&c| z[c] > -STRAIT).count() as f64 * grid.h;
+            let high = way.iter().map(|&c| z[c]).fold(f64::NEG_INFINITY, f64::max);
+            return (long < LONGEST && high < HIGHEST).then_some(way);
+        }
+        for (k, n) in grid.sides(c) {
+            let next = here + grid.reach(k) * (1.0 + (z[n] + STRAIT).max(0.0) / 80.0);
+            if next < far[n] {
+                (far[n], from[n]) = (next, c);
+                heap.push(Reverse((next.to_bits(), n)));
+            }
+        }
+    }
+    None
+}
+
+/// Lowers the ground along ways, less and less to their sides.
+fn dig(grid: &Grid, z: &mut [f64], way: &[usize]) -> Vec<f64> {
+    let reach = (2.0 * WIDTH / grid.h).ceil() as isize;
+    let mut near = vec![f64::INFINITY; z.len()];
+    for &c in way {
+        for (i, j) in (-reach..=reach).flat_map(|i| (-reach..=reach).map(move |j| (i, j))) {
+            if let Some(k) = grid.near(c / grid.cols, c % grid.cols, (i, j)) {
+                near[k] = near[k].min((i as f64).hypot(j as f64) * grid.h);
+            }
+        }
+    }
+    let part = each(z.len(), |c| 1.0 - ramp((near[c] / WIDTH - 0.3) / 1.7));
+    crate::grid::update(z, |c, z| {
+        // The old relief still shapes the shores.
+        if part[c] > 0.0 {
+            *z += part[c] * ((-DEEP).min(*z) - *z);
+        }
+    });
+    part
 }
 
 /// Distance inside two rounded caps joined by straight sides.
