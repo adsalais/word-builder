@@ -48,29 +48,47 @@ pub fn way(wide: usize, long: usize, apart: impl Fn(usize, usize) -> f32 + Sync)
     out
 }
 
+/// One layer of a row of chunks.
+struct Sheet<T> {
+    cells: Vec<T>,
+    /// What the last chunk carved east of itself, on the strip that the next one shares.
+    beyond: Vec<T>,
+}
+
+impl<T: Copy + Default + Send + Sync> Sheet<T> {
+    fn new(cells: usize) -> Self {
+        Sheet {
+            cells: vec![T::default(); cells],
+            beyond: Vec::new(),
+        }
+    }
+}
+
 /// A row of chunks of the map, from west to east, with the margin south and north of it.
 pub struct Row {
     /// Cells on a side of a chunk, and of the margin around.
     side: usize,
     around: usize,
     cols: usize,
-    pub z: Vec<f32>,
+    /// Heights in metres: they tell where to join.
+    z: Sheet<f32>,
+    /// As `tiles::to_soil` tells it, which fits in 8 bits. Two rows at 41 m are large.
+    soil: Sheet<u8>,
     /// Chunks that are there.
     pub here: Vec<bool>,
-    /// What the last chunk carved east of itself, on the strip that the next one shares.
-    beyond: Vec<f32>,
 }
 
 impl Row {
     pub fn new(chunks: usize, side: usize, around: usize) -> Self {
         let cols = chunks * side;
+        let cells = cols * (side + 2 * around);
         Row {
             side,
             around,
             cols,
-            z: vec![0.0; cols * (side + 2 * around)],
+            z: Sheet::new(cells),
+            soil: Sheet::new(cells),
             here: vec![false; chunks],
-            beyond: Vec::new(),
         }
     }
 
@@ -82,43 +100,49 @@ impl Row {
 
     /// Put in the chunk `east`, carved with its margin. Adds the steps that the join
     /// makes in the ground to `steps`.
-    pub fn add(&mut self, east: usize, z: &[f32], steps: &mut Vec<f32>) {
+    pub fn add(&mut self, east: usize, z: &[f32], soil: &[u8], steps: &mut Vec<f32>) {
         let (n, half) = (self.side + 2 * self.around, self.half());
-        assert_eq!(z.len(), n * n);
-        let (cols, around, side) = (self.cols, self.around, self.side);
-        self.z
-            .par_chunks_mut(cols)
-            .enumerate()
-            .for_each(|(i, row)| {
-                row[east * side..][..side].copy_from_slice(&z[i * n + around..][..side]);
-            });
+        let (cols, around, first) = (self.cols, self.around, east * self.side);
+        let mut way_in = vec![half; n];
         if half > 0 && east > 0 && self.here[east - 1] {
             // The first half of the strip is in the row, the other beyond the last chunk.
             let old = |i: usize, j: usize| match j.checked_sub(half) {
-                None => self.z[i * cols + east * side + j - half],
-                Some(j) => self.beyond[i * half + j],
+                None => self.z.cells[i * cols + first + j - half],
+                Some(j) => self.z.beyond[i * half + j],
             };
             let new = |i: usize, j: usize| z[i * n + around - half + j];
-            let way = way(2 * half, n, |i, j| (old(i, j) - new(i, j)).abs());
-            steps.extend((0..n).map(|i| (old(i, way[i]) - new(i, way[i])).abs()));
-            for (i, &first) in way.iter().enumerate() {
-                for j in 0..2 * half {
-                    let v = if j < first {
-                        if j < half {
-                            continue;
-                        }
-                        self.beyond[i * half + j - half]
-                    } else {
-                        new(i, j)
-                    };
-                    self.z[i * cols + east * side + j - half] = v;
-                }
+            way_in = way(2 * half, n, |i, j| (old(i, j) - new(i, j)).abs());
+            steps.extend((0..n).map(|i| (old(i, way_in[i]) - new(i, way_in[i])).abs()));
+        }
+        self.put(|row| &mut row.z, east, z, &way_in);
+        self.put(|row| &mut row.soil, east, soil, &way_in);
+        self.here[east] = true;
+    }
+
+    /// Put in one layer of a chunk, from the cell that `way` gives for each row.
+    fn put<T: Copy + Send + Sync>(
+        &mut self,
+        sheet: impl Fn(&mut Row) -> &mut Sheet<T>,
+        east: usize,
+        from: &[T],
+        way: &[usize],
+    ) {
+        let (n, half) = (self.side + 2 * self.around, self.half());
+        let (cols, around, side) = (self.cols, self.around, self.side);
+        assert_eq!(from.len(), n * n);
+        let Sheet { cells, beyond } = sheet(self);
+        for (i, (row, &cut)) in cells.chunks_mut(cols).zip(way).enumerate() {
+            let own = &from[i * n + around..][..side];
+            row[east * side..][..side].copy_from_slice(own);
+            for j in half..cut {
+                row[east * side + j - half] = beyond[i * half + j - half];
+            }
+            for j in cut..half {
+                row[east * side + j - half] = from[i * n + around + j - half];
             }
         }
-        self.beyond = (0..n * half)
-            .map(|c| z[c / half * n + around + side + c % half])
-            .collect();
-        self.here[east] = true;
+        let rows = (0..n).flat_map(|i| &from[i * n + around + side..][..half]);
+        *beyond = rows.copied().collect();
     }
 
     /// Join the row north of this one.
@@ -133,7 +157,7 @@ impl Row {
                 // Rows of the strip, from the same place in both.
                 let (south_at, north_at) = (self.around + side - half, self.around - half);
                 let at = |i: usize, j: usize| i * cols + first * side + j;
-                let (a, b) = (&self.z, &north.z);
+                let (a, b) = (&self.z.cells, &north.z.cells);
                 let apart =
                     |j: usize, i: usize| (a[at(south_at + i, j)] - b[at(north_at + i, j)]).abs();
                 let way = way(2 * half, (end - first) * side, apart);
@@ -142,9 +166,11 @@ impl Row {
                     for i in 0..2 * half {
                         let (s, n) = (at(south_at + i, j), at(north_at + i, j));
                         if i < cut {
-                            north.z[n] = self.z[s];
+                            north.z.cells[n] = self.z.cells[s];
+                            north.soil.cells[n] = self.soil.cells[s];
                         } else {
-                            self.z[s] = north.z[n];
+                            self.z.cells[s] = north.z.cells[n];
+                            self.soil.cells[s] = north.soil.cells[n];
                         }
                     }
                 }
@@ -153,10 +179,17 @@ impl Row {
         }
     }
 
-    /// Heights of one chunk, without the margin.
-    pub fn chunk(&self, east: usize) -> Vec<f32> {
+    /// Heights of a chunk without the margin, and its soil.
+    pub fn chunk(&self, east: usize) -> (Vec<f32>, Vec<u8>) {
+        (
+            self.inner(&self.z.cells, east),
+            self.inner(&self.soil.cells, east),
+        )
+    }
+
+    fn inner<T: Copy>(&self, cells: &[T], east: usize) -> Vec<T> {
         let first = |i: usize| (i + self.around) * self.cols + east * self.side;
-        let rows = (0..self.side).flat_map(|i| &self.z[first(i)..][..self.side]);
+        let rows = (0..self.side).flat_map(|i| &cells[first(i)..][..self.side]);
         rows.copied().collect()
     }
 }
@@ -197,11 +230,16 @@ mod tests {
                 })
                 .collect()
         };
+        // Tells for each cell which height it came with.
+        let soil = |z: &f32| (*z as i32).rem_euclid(251) as u8;
         let mut steps = Vec::new();
         let mut rows = [0, 1].map(|north| {
             let mut row = Row::new(2, side, around);
-            row.add(0, &chunk(0, north, (41, 20)), &mut steps);
-            row.add(1, &chunk(1, north, (20, 41)), &mut steps);
+            for (east, tower) in [(41, 20), (20, 41)].into_iter().enumerate() {
+                let z = chunk(east, north, tower);
+                let soil: Vec<u8> = z.iter().map(soil).collect();
+                row.add(east, &z, &soil, &mut steps);
+            }
             row
         });
         let [south, north] = &mut rows;
@@ -210,7 +248,10 @@ mod tests {
         // A tower is there whole, or not at all.
         for (north, row) in rows.iter().enumerate() {
             for east in 0..2 {
-                for (c, v) in row.chunk(east).iter().enumerate() {
+                let (z, back) = row.chunk(east);
+                // The soil is joined in the same place.
+                assert!(z.iter().map(soil).eq(back));
+                for (c, v) in z.iter().enumerate() {
                     let (x, y) = (c % side + east * side, c / side + north * side);
                     let extra = v - ground(x as isize, y as isize);
                     assert!(extra == 0.0 || extra == 90.0);

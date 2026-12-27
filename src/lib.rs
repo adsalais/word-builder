@@ -5,8 +5,10 @@ pub mod atlas;
 pub mod beaches;
 pub mod beds;
 pub mod biomes;
+pub mod bits;
 pub mod coast;
 pub mod continent;
+pub mod courses;
 pub mod crust;
 pub mod dunes;
 pub mod fjords;
@@ -44,3 +46,14 @@ pub mod whole;
 pub mod wonders;
 pub mod world;
 pub mod zones;
+
+/// More threads than this wait for the memory, and only heat the machine.
+/// `RAYON_NUM_THREADS` asks for another number. To be called before any other work.
+pub fn limit_threads() {
+    const MOST: usize = 8;
+    let free = std::thread::available_parallelism().map_or(1, |n| n.get());
+    if std::env::var_os("RAYON_NUM_THREADS").is_none() {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(free.min(MOST));
+        pool.build_global().expect("no thread runs yet");
+    }
+}

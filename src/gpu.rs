@@ -20,6 +20,8 @@ pub struct Gpu {
     pub name: String,
     /// Kept from one region to the next: making them takes as long as the work itself.
     buffers: Mutex<Option<Buffers>>,
+    /// Bytes to take of the card at most, where it should do with less than it has.
+    pub most: Option<usize>,
 }
 
 /// Room for regions of up to `cells` cells.
@@ -101,6 +103,7 @@ impl Gpu {
             layout,
             pipelines: pipelines.into(),
             buffers: Mutex::new(None),
+            most: None,
         })
     }
 
@@ -111,6 +114,37 @@ impl Gpu {
             usage,
             mapped_at_creation: false,
         })
+    }
+
+    /// Bytes of the card that a region of `cells` cells takes.
+    pub fn bytes(cells: usize) -> usize {
+        4 * cells * (WIDTHS.iter().sum::<usize>() + 4)
+    }
+
+    /// Whether a region of `cells` cells fits. Asks for the room, and keeps it.
+    pub fn fits(&self, cells: usize) -> bool {
+        let limits = self.device.limits();
+        let widest = 16 * cells as u64;
+        if self.most.is_some_and(|most| Self::bytes(cells) > most)
+            || widest > limits.max_storage_buffer_binding_size
+            || widest > limits.max_buffer_size
+        {
+            return false;
+        }
+        let mut kept = self.buffers.lock().expect("no other thread failed");
+        if kept.as_ref().is_some_and(|b| b.cells >= cells) {
+            return true;
+        }
+        // The old ones go first, or both would need room.
+        *kept = None;
+        _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let buffers = self.buffers(cells);
+        let full = pollster::block_on(scope.pop()).is_some();
+        if !full {
+            *kept = Some(buffers);
+        }
+        !full
     }
 
     fn buffers(&self, cells: usize) -> Buffers {
@@ -146,13 +180,11 @@ impl Gpu {
                 [ease, set.river[c], set.bed[c].min(1e30), state.full[c]]
             })
             .collect();
-        let mut kept = self.buffers.lock().expect("no other thread failed");
-        if kept.as_ref().is_none_or(|b| b.cells < cells) {
-            // The old ones go first, or both would need room.
-            *kept = None;
-            _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-            *kept = Some(self.buffers(cells));
-        }
+        assert!(
+            self.fits(cells),
+            "the region is too large for the graphics card"
+        );
+        let kept = self.buffers.lock().expect("no other thread failed");
         let buffers = kept.as_ref().expect("just made");
         self.queue
             .write_buffer(&buffers.size, 0, bytemuck::bytes_of(&size));
