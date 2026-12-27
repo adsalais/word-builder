@@ -3,8 +3,8 @@
 
 use crate::beaches::smooth;
 use crate::biomes::{
-    BEACH, COLD_DESERT, CORAL_REEF, FLOODED_GRASSLAND, HOT_DESERT, KELP_FOREST, Place, SALT_FLAT,
-    SAND_SEA, SAVANNA, SEMI_DESERT, SWAMP,
+    BEACH, COLD_DESERT, CORAL_REEF, DRY_SCRUB, FLOODED_GRASSLAND, HOT_DESERT, KELP_FOREST, Place,
+    SALT_FLAT, SAND_SEA, SAVANNA, SEMI_DESERT, SWAMP,
 };
 use crate::dunes::Sands;
 use crate::flood::basins;
@@ -195,7 +195,7 @@ impl Life {
             }
             .biome();
             let [x, y] = lens.metres(c);
-            if [HOT_DESERT, SEMI_DESERT, SALT_FLAT].contains(&biome)
+            if [HOT_DESERT, SEMI_DESERT, DRY_SCRUB, SALT_FLAT].contains(&biome)
                 && self.hollows.grassy(x, y, biome == SALT_FLAT)
             {
                 return SAVANNA;

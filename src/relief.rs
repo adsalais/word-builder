@@ -32,6 +32,8 @@ const REGION: f64 = 8000.0;
 /// Largest shift of the ground sideways, in cells of the simulation. Straight
 /// lines of its grid would show otherwise.
 const SHIFT: f64 = 0.6;
+/// How much the steepness of mountains and hills changes within a kilometre or two.
+const UNEVEN: f64 = 0.45;
 
 pub struct Relief {
     pub grid: Grid,
@@ -313,11 +315,15 @@ impl Relief {
         };
         // Hard rock stands steeper, and some massifs higher than others.
         let massifs = [(560, 17000.0), (561, 7000.0)].map(|(key, w)| Noise::new(seed, key, w));
+        let steps = [(566, 1800.0), (567, 900.0)].map(|(key, w)| Noise::new(seed, key, w));
         let hard: Vec<f32> = each(n, |c| {
             let [ease] = from.between(|k| [world.erodibility[k]], lens.at(c));
             let (x, y) = grid.place(c);
             let luck = 0.45 * massifs[0].at(x, y) + 0.25 * massifs[1].at(x, y);
-            (ease.max(0.1).powf(-0.3).clamp(0.8, 1.2) * (0.9 + luck).clamp(0.5, 1.3)) as f32
+            let hard = ease.max(0.1).powf(-0.3).clamp(0.8, 1.2) * (0.9 + luck).clamp(0.5, 1.3);
+            // On even slopes streams run straight along the rows and columns of cells.
+            let uneven: f64 = steps.iter().map(|g| g.at(x, y)).sum();
+            (hard * (1.0 + UNEVEN * uneven).clamp(0.4, 1.6)) as f32
         });
         let ranges = |z: &mut Vec<f64>, bed: &[f64], rounds: usize| {
             let still = |c: usize| hollow[c] || bed[c].is_finite();
