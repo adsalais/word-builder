@@ -72,7 +72,7 @@ pub struct Row {
     cols: usize,
     /// Heights in metres: they tell where to join.
     z: Sheet<f32>,
-    /// As `tiles::to_soil` tells it, which fits in 8 bits. Two rows at 41 m are large.
+    /// As `world_store::tiles::to_soil` tells it, which fits in 8 bits. Two rows at 41 m are large.
     soil: Sheet<u8>,
     /// Chunks that are there.
     pub here: Vec<bool>,

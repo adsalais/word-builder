@@ -9,14 +9,16 @@ use world_builder::atlas::{Values, load};
 use world_builder::gpu::Gpu;
 use world_builder::grid;
 use world_builder::local::{LEVELS, Land};
+use world_builder::progress;
 use world_builder::seams::Row;
-use world_builder::tiles::{self, ATLAS, DRY, Layer, Region, Store, TOP, Wide, to_soil, to_steps};
+use world_builder::sheet;
 use world_builder::whole::Whole;
+use world_store::tiles::{self, ATLAS, DRY, Layer, Region, Store, TOP, Wide, to_soil, to_steps};
 
 const USAGE: &str = "\
-bake WORLD.npz DEPTH FOLDER [MEGABYTES]
+bake WORLD.npz DEPTH FOLDER [MEGABYTES] [--progress]
   carves the world at 82 m (DEPTH 1), 41 m (2) or 20 m (3) into the store in FOLDER. Takes
-  MEGABYTES of the graphics card at most";
+  MEGABYTES of the graphics card at most. With --progress, tells how much is done";
 
 /// Rounds between two meetings of the chunks.
 const TOGETHER: usize = 4;
@@ -30,7 +32,12 @@ const RIVERS: [(f32, usize); 3] = [(0.0, 4), (1.0, 2), (10.0, 1)];
 
 fn main() {
     world_builder::limit_threads();
-    let words: Vec<String> = std::env::args().skip(1).collect();
+    let (told, words): (Vec<String>, Vec<String>) = std::env::args()
+        .skip(1)
+        .partition(|word| word == "--progress");
+    if !told.is_empty() {
+        progress::show();
+    }
     let number = |k: usize| words.get(k)?.parse::<usize>().ok();
     let (Some(depth @ 1..=3), Some(folder)) = (number(1), words.get(2)) else {
         eprintln!("{USAGE}");
@@ -64,9 +71,11 @@ fn bake(world: &str, depth: usize, folder: &Path, most: Option<usize>) -> Result
         Gpu::bytes(cells(part)) >> 20
     );
     let start = Instant::now();
+    progress::part(0.4, "rain over the whole world");
     let mut whole = Whole::new(&land, &gpu, TOGETHER);
     println!("82 m: {:.1} s", start.elapsed().as_secs_f64());
 
+    progress::part(0.99, "the finest hills");
     let start = Instant::now();
     let mut steps = Vec::new();
     let level = ATLAS - times.ilog2();
@@ -83,6 +92,8 @@ fn bake(world: &str, depth: usize, folder: &Path, most: Option<usize>) -> Result
     let mut south: Option<Row> = None;
     // A row of parts is written once the one north of it is joined.
     for north in 0..=rows / part {
+        let done = north as f64 / (rows / part) as f64;
+        progress::at(done, "valleys and gullies, 41 m wide");
         let mut row = Row::new(cols / part, side, around);
         let at = |east: usize| (east * part, north * part);
         let land_there =
@@ -114,6 +125,7 @@ fn bake(world: &str, depth: usize, folder: &Path, most: Option<usize>) -> Result
         }
         south = Some(row);
     }
+    progress::part(1.0, "rocks, biomes and rivers are written down");
     let same = load(Path::new(world), &["fine_ice", "fine_biome", "fine_rock"])?;
     let mut all = vec![heights, soils, waters];
     let kinds = [Layer::Ice, Layer::Biome, Layer::Rock];
@@ -136,6 +148,8 @@ fn bake(world: &str, depth: usize, folder: &Path, most: Option<usize>) -> Result
             store.add_rivers((level, x, y), &courses, points)?;
         }
     }
+    // Last, so that a world that was not finished has none.
+    store.describe(&sheet::about(Path::new(world), level)?)?;
     store.finish()?;
     println!(
         "{:.0} m and the store: {:.1} s",
@@ -175,7 +189,7 @@ fn sizes(store: &Store) {
 }
 
 /// How long all layers of a tile take to read, with the parents in memory.
-fn read(store: &Store, level: u32, places: &[(usize, usize)]) -> fjall::Result<()> {
+fn read(store: &Store, level: u32, places: &[(usize, usize)]) -> Result<(), Failure> {
     let wide = 1 << (ATLAS - level);
     let place = |&(x, y): &(usize, usize)| (x * wide / tiles::SIDE, y * wide / tiles::SIDE);
     let mut spent = 0.0;

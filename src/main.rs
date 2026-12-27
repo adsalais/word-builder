@@ -4,7 +4,7 @@ use std::process::exit;
 use world_builder::atlas::Atlas;
 use world_builder::relief::Relief;
 use world_builder::world::{Settings, World};
-use world_builder::{beaches, dunes, hollows, reefs, wonders};
+use world_builder::{beaches, dunes, hollows, progress, reefs, wonders};
 
 const USAGE: &str = "\
 world-builder [options]
@@ -16,7 +16,8 @@ world-builder [options]
   --fine LEVEL        cells of the final relief: 15 for 328 m, 16 or 17, 0 for
                       none (15)
   --out FILE          atlas to write, with a picture and a list of the natural
-                      wonders beside it (world.npz)";
+                      wonders beside it (world.npz)
+  --progress          tell what is being made, and how much is done";
 
 struct Args {
     settings: Settings,
@@ -43,6 +44,7 @@ fn parse() -> Option<Args> {
             "--epochs" => args.epochs = next()?.parse().ok()?,
             "--fine" => args.fine = next()?.parse().ok()?,
             "--out" => args.out = next()?.into(),
+            "--progress" => progress::show(),
             _ => return None,
         }
     }
@@ -81,15 +83,19 @@ fn main() {
         eprintln!("{USAGE}");
         exit(2);
     };
+    progress::part(0.02, "plates and continents");
     let mut world = World::new(&settings);
+    progress::part(if fine > 0 { 0.4 } else { 0.8 }, "the first rain");
     println!("year sea_level_m peak_m ice_max_m max_flow_m3_s export_sum_m");
-    for _ in 0..epochs {
+    for k in 0..epochs {
+        progress::at(k as f64 / epochs as f64, &world.tells());
         let e = world.step();
         println!(
             "{} {:.2} {:.1} {:.1} {:.0} {:.1}",
             e.year, e.level, e.peak, e.ice, e.river, e.export
         );
     }
+    progress::part(if fine > 0 { 0.49 } else { 1.0 }, "climate and biomes");
     world.hollow();
     let written = |path: &Path, result: io::Result<()>| {
         if let Err(error) = result {
@@ -101,14 +107,19 @@ fn main() {
     let picture = out.with_extension("png");
 
     if fine > 0 {
+        progress::part(0.94, "mountains and valleys");
         let mut relief = Relief::new(&world, fine, &atlas.life);
         drop(world);
+        progress::part(0.97, "dunes and natural wonders");
         dunes::raise(&atlas.life, &mut relief);
         wonders::raise(&atlas.life, &mut relief);
         hollows::raise(&atlas.life, &mut relief);
+        progress::at(0.5, "coral reefs and beaches");
         reefs::raise(&atlas.life, &mut relief);
         beaches::lay(&atlas.life, &mut relief);
+        progress::part(1.0, "forests and deserts");
         let biome = atlas.life.biomes(&relief);
+        progress::at(0.4, "the map is drawn");
         written(&picture, relief.draw(&picture, &biome, &atlas.life.oases));
         atlas.refine(relief, &biome);
     } else {
