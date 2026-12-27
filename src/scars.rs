@@ -2,6 +2,7 @@
 //! between walls of granite, and the crater of a young meteor. Like the towers, they
 //! come after the erosion of the fine relief, which would wear their walls. Metres.
 
+use crate::craters::{Crater, DEEP, PIT};
 use crate::fourier::blur;
 use crate::grid::{Grid, each, ramp};
 use crate::noise::Noise;
@@ -22,12 +23,6 @@ const HIGH: f64 = 880.0;
 const STEEP: f64 = 2.7;
 /// Way over which the high ground beside the valley goes back to its own height.
 const SHOULDER: f64 = 3600.0;
-
-/// Radius of the meteor crater at its rim, its depth under the rim, and the height of
-/// the rim over the plain.
-const RIM: f64 = 1450.0;
-const DEPTH: f64 = 310.0;
-const LIP: f64 = 65.0;
 
 /// What decides the places.
 pub struct Ground<'a> {
@@ -68,8 +63,7 @@ pub struct Valley {
 
 /// The young crater, after Meteor Crater in Arizona, and twice as wide.
 pub struct Meteor {
-    pub at: Option<[f64; 2]>,
-    bend: [Noise; 2],
+    crater: Option<Crater>,
     pub verdict: Verdict,
     /// In square kilometres.
     pub area: f64,
@@ -357,6 +351,10 @@ impl Meteor {
         let busy = share(&|c| is(taken[c] || sea[c]), 3000.0);
         let base = share(&|c| z[c], 2500.0);
         let rough = share(&|c| (z[c] - base[c]).powi(2), 2500.0);
+        // Hills around would lead their rain into it.
+        let country = share(&|c| z[c], 6000.0);
+        let hills = share(&|c| (z[c] - country[c]).powi(2), 6000.0);
+        let lakes = share(&|c| is(flow.routes.depth[c] > 0.0 && !sea[c]), 6000.0);
         let river = highest(
             &each(n, |c| flow.q[c] / YEAR),
             grid.cols,
@@ -369,6 +367,13 @@ impl Meteor {
                     "flat ground",
                     1.0 / (1.0 + rough[c].max(0.0) / (22.0f64 * 22.0)),
                 ),
+                // Its floor stays above the sea.
+                ("height", ramp((base[c] - DEEP + 60.0) / 60.0)),
+                (
+                    "no hills",
+                    1.0 / (1.0 + hills[c].max(0.0) / (28.0f64 * 28.0)),
+                ),
+                ("no lake", ramp(1.0 - lakes[c] / 0.04)),
                 ("no river", ramp((3.0 - river[c]) / 2.5)),
                 ("room", ramp(1.0 - 5.0 * busy[c])),
             ]
@@ -388,9 +393,8 @@ impl Meteor {
             .filter(|b| b.1 > LEAST)
             .map(|b| <[f64; 2]>::from(grid.place(b.2)));
         Meteor {
-            at,
-            bend: [(365, 1500.0), (366, 500.0)].map(|(key, w)| Noise::new(seed, key, w)),
-            area: PI * RIM * RIM / 1e6,
+            crater: at.and_then(|at| Crater::new(seed, METEOR, at)),
+            area: PI * PIT * PIT / 1e6,
             verdict: Verdict {
                 kind: METEOR,
                 at,
@@ -399,52 +403,31 @@ impl Meteor {
         }
     }
 
-    /// Height over the plain, at a way from the middle in radii of the rim.
-    fn shape(far: f64) -> f64 {
-        if far < 1.0 {
-            // A flat floor of fallen rubble, then steeper and steeper walls.
-            let up = ramp((far - 0.22) / 0.78) * 0.45 + 0.55 * far.powi(2);
-            LIP - DEPTH * (1.0 - up)
-        } else {
-            // What it threw out, thinner and thinner.
-            LIP * far.powi(-3) * ramp((3.2 - far) / 1.4)
-        }
+    /// Whether a place is in the dry plain around the crater, which holds no pond.
+    pub fn dry(&self, [x, y]: [f64; 2]) -> bool {
+        self.crater.as_ref().is_some_and(|c| c.far(x, y) < 3.5)
     }
 
     /// New height of the fine ground.
     pub(crate) fn dig(&self, grid: &Grid, z: &[f64]) -> Vec<(u32, f64)> {
-        let Some(at) = self.at else {
+        let Some(crater) = &self.crater else {
             return Vec::new();
         };
-        let all: Vec<usize> = cells(grid, at, 3.3 * RIM).collect();
-        let far = |x: f64, y: f64| {
-            let bend = 1.0 + 0.07 * self.bend[0].at(x, y) + 0.03 * self.bend[1].at(x, y);
-            (x - at[0]).hypot(y - at[1]) / RIM * bend
-        };
-        let around = all.iter().filter(|&&c| {
+        let all: Vec<usize> = cells(grid, crater.at, crater.reach()).collect();
+        let far = |c: usize| {
             let (x, y) = grid.place(c);
-            (0.8..1.6).contains(&far(x, y))
-        });
+            crater.far(x, y)
+        };
+        let around = all.iter().filter(|&&c| (1.0..2.2).contains(&far(c)));
         let (sum, count) = around.fold((0.0, 0.0), |s, &c| (s.0 + z[c], s.1 + 1.0));
         let plain = sum / f64::max(count, 1.0);
-        /// Places in each cell, as the rim is thinner than a cell.
-        const TIMES: usize = 5;
         all.into_iter()
-            .filter_map(|c| {
+            .map(|c| {
                 let (x, y) = grid.place(c);
-                if far(x, y) > 3.2 {
-                    return None;
-                }
-                let step = |k: usize| grid.h * ((k as f64 + 0.5) / TIMES as f64 - 0.5);
-                let sum: f64 = (0..TIMES * TIMES)
-                    .map(|k| {
-                        let far = far(x + step(k % TIMES), y + step(k / TIMES));
-                        // Nothing is left of the old ground inside.
-                        let keep = ramp((far - 0.85) / 0.7);
-                        plain + keep * (z[c] - plain) + Self::shape(far)
-                    })
-                    .sum();
-                Some((c as u32, sum / (TIMES * TIMES) as f64))
+                // Nothing is left of the old ground inside.
+                let keep = ramp((far(c) - 0.95) / 0.9);
+                let new = plain + keep * (z[c] - plain) + crater.mean(grid.h, x, y);
+                (c as u32, new)
             })
             .collect()
     }
@@ -516,16 +499,16 @@ mod tests {
 
     #[test]
     fn a_meteor_leaves_a_bowl_with_a_rim_in_the_desert() {
-        let z = GRID.each(|i, j| if GRID.is_edge(i, j) { -20.0 } else { 300.0 });
-        assert!(found(&z, GRANITE, false).1.at.is_none());
+        let z = GRID.each(|i, j| if GRID.is_edge(i, j) { -20.0 } else { 600.0 });
+        assert!(found(&z, GRANITE, false).1.verdict.at.is_none());
         let meteor = found(&z, GRANITE, true).1;
-        let at = meteor.at.unwrap();
+        let at = meteor.verdict.at.unwrap();
         let fine = GRID.finer(4);
-        let new = meteor.dig(&fine, &vec![300.0; fine.cells()]);
+        let new = meteor.dig(&fine, &vec![600.0; fine.cells()]);
         let low = new.iter().map(|v| v.1).fold(f64::INFINITY, f64::min);
         let high = new.iter().map(|v| v.1).fold(0.0, f64::max);
-        assert!((45.0..80.0).contains(&low), "{low}");
-        assert!((325.0..370.0).contains(&high), "{high}");
+        assert!((330.0..380.0).contains(&low), "{low}");
+        assert!((630.0..700.0).contains(&high), "{high}");
         let (x, y) = fine.place(new.iter().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0 as usize);
         assert!((x - at[0]).hypot(y - at[1]) < 700.0);
     }

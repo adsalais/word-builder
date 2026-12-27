@@ -23,7 +23,7 @@ Diverse and surprising landscapes matter more than physical accuracy.
   limestone.
   `hollows.rs` makes the wonders that hold water: the giant crater, the ring lake
   and the inland delta. `scars.rs` cuts the granite valley and the meteor crater
-  into the fine relief.
+  into the fine relief. `craters.rs` holds the shape of both craters.
   `ranges.rs` draws sharp mountains and hills on the fine relief, and `ribs.rs` the gullies of their
   faces on the finer cells.
   `geology.rs` shares the land between six kinds of country, each with its own
@@ -296,16 +296,18 @@ the kinds that are missing.
     and about 600 m deep, with savanna and a small lake on its floor. In volcanic
     country, warm and half dry.
 12. Ring lake, after Manicouagan in Canada: old glaciers dug out the ring that a
-    meteor left. 28 km wide, on the cold shield.
-13. Meteor crater, after the one of Arizona: a young bowl of 2 to 3 km with a raised
-    rim, in a flat desert. Only on the fine relief.
+    meteor left. 28 km wide, on the cold shield. The ring is narrow, about 2.7 km, and
+    up to eight valleys around it are drowned. An island must leave water along both
+    shores, or it closes the ring.
+13. Meteor crater, after the one of Arizona: a young bowl of 2.6 km with a raised
+    rim, in a flat desert away from hills and lakes. Only on the fine relief.
 14. Granite valley, after Yosemite in California: a trough with walls of up to 1 km,
     where side streams fall. It often holds the highest waterfall. Only on the fine
     relief.
-15. Inland delta, after the Okavango in Botswana: a river spreads over a flat and dry
-    plain and the air takes most of its water. Channels lined with reeds, flooded
-    grass and islands. There `fine_water` is the height of the flood, under 40 cm on
-    the grass.
+15. Inland delta, after the Okavango in Botswana: a river spreads over a flat plain in
+    the desert, 45 km from the sea at the very least, and the air takes most of its
+    water. Channels lined with reeds, flooded grass and islands. There `fine_water` is
+    the height of the flood, under 40 cm on the grass.
 
 2 to 5 and 7 are steps of one story: cracks open in a thick rock and its walls
 move back. They come after the erosion of the fine relief, as rain sinks into
@@ -316,6 +318,11 @@ such rock. Their walls are thinner than its cells, so it holds their mean height
 The balance of the lakes then fills them, so the crater and the delta need the right
 share of water: too little leaves salt, too much drowns the grass. No glacier or river
 may cut the banks of the ring lake, or it runs empty.
+
+Erosion wears a young crater down, and its cells are too wide for a sharp rim. So the
+shapes of 11 and 13 are set down again after the erosion of the fine relief
+(`Hollows::renew`, `Meteor::dig`), then once more on the finest cells (`Land::renew` in
+`local.rs`), with gullies in their walls and the rubble around them.
 
 `karst` tells how far rain has dissolved bare limestone, from 0 to 1. The layer
 `waterfalls` lists the falls of the fine relief: east, north, height in metres

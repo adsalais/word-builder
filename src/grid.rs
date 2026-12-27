@@ -318,6 +318,21 @@ impl Grid {
         });
     }
 
+    /// Way in metres from each cell to the nearest one of `there`, within a few percent.
+    pub fn way_to(&self, there: impl Fn(usize) -> bool) -> Vec<f64> {
+        let mut way: Vec<f64> = (0..self.cells())
+            .map(|c| if there(c) { 0.0 } else { f64::INFINITY })
+            .collect();
+        let near = |way: &mut [f64], c: usize| {
+            let best = self.sides(c).map(|(k, n)| way[n] + self.reach(k));
+            way[c] = best.fold(way[c], f64::min);
+        };
+        // There and back: each way is made of steps to cells that are known already.
+        (0..self.cells()).for_each(|c| near(&mut way, c));
+        (0..self.cells()).rev().for_each(|c| near(&mut way, c));
+        way
+    }
+
     /// Distance to the neighbour `AROUND[k]`.
     pub fn reach(&self, k: usize) -> f64 {
         let (y, x) = AROUND[k];

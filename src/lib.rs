@@ -8,6 +8,7 @@ pub mod biomes;
 pub mod coast;
 pub mod continent;
 pub mod courses;
+pub mod craters;
 pub mod crust;
 pub mod dunes;
 pub mod fjords;
