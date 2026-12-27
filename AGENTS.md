@@ -24,6 +24,8 @@ Diverse and surprising landscapes matter more than physical accuracy.
   `hollows.rs` makes the wonders that hold water: the giant crater, the ring lake
   and the inland delta. `scars.rs` cuts the granite valley and the meteor crater
   into the fine relief.
+  `ranges.rs` draws sharp mountains on the fine relief, and `ribs.rs` the gullies of their
+  faces on the finer cells.
   `geology.rs` shares the land between six kinds of country, each with its own
   rocks. `rock.rs` holds the rocks and how they resist.
   `landforms.rs` gives each kind of country the relief it had before the first
@@ -99,6 +101,22 @@ same course in both, within one cell. Mesas and canyons only exist in the fine
 relief: on the wide map their province is a plain, up to 300 m lower than their tops.
 The layer `tablelands` lists the provinces: east, north and radius in metres,
 and style (0 buttes, 1 stepped canyons, 2 towers).
+
+Mountains only have their crests in the fine relief: between cells of the simulation a
+range was a row of domes. Where the land rises by more than 420 m within 9 km, `ranges.rs`
+draws the slopes anew from the rivers up, and finds the rivers again, until the slopes of
+two valleys meet in a crest. No face is steeper than `FACE`, where rock would slide: that is
+what landslides leave in the end, without simulating them. It runs before the erosion of the
+fine relief, and again after it. So summits come to 5500 m in the fine relief, and stay under
+3500 m on the wide map. `ribs.rs` adds the gullies of the faces at 82 and 41 m. They
+depend on the place and its slope alone, so chunks agree.
+
+A basin below the sea without a way out starts as a low plain, as it would become a huge
+lake. From 15,000 km2 on it is an inland sea instead: `open_seas` in `continent.rs` cuts a strait
+to the deep ocean, where no range rises, if less than 200 km of land and shallows are in the
+way. A small change of the map used to turn such a sea into a plain. A strait that is shallow
+anywhere closes again during the epochs, and only a full run shows it: at `--cell 19` it may
+stay open.
 
 Fjords are sea on both maps. `ice` and `fine_ice` are the depth of ice over the
 ground, which `z` leaves out: add them to draw the surface. A glacier that ends
@@ -221,15 +239,20 @@ A tile that adds nearly nothing is left out with those under it.
   what most of the four under it are. Never average them.
 - Heights, soil and water go down to the finest level. Ice, biomes and rocks stop at 328 m, as
   the atlas knows no more, and finer tiles repeat them: the game must fray their borders.
+- `bare` is the share of bare rock in each cell, a mean, from the slope at 41 m. The game cannot
+  find it itself: wider cells have gentler slopes, so far mountains lost their rock. The
+  depth of soil does not tell it, as the steepest faces still hold some. It stops at
+  82 m, since the game frays its borders with noise.
 - `about` holds the sheet: seed, size, finest level, start, names and colours of the
   biomes, and the wonders. It is written last, so a world without one was not finished.
-  Raise `FORMAT` in `about.rs` when older worlds can no longer be read.
+  Raise `FORMAT` in `about.rs` when tiles change, and `OLDEST` when older worlds can no
+  longer be read. Format 1 has lower mountains and no `bare`.
 - `Store::area` reads a block of tiles and each parent once: 40% less time than one by one.
 - `rivers` holds curves, not cells: points with place, surface and flow, in tiles of level 15
   (all rivers), 16 (from 1 m3/s) and 17 (from 10 m3/s).
 
-World 42 down to 41 m, in MB: heights 204, soil 81, rivers 4.9, rocks 1.9, water 0.9, biomes
-0.4, ice 0.3, so 294. On the disk it takes up to 64 MB more: fjall keeps its last journal.
+World 42 down to 41 m, in MB: heights 219, soil 89, bare rock 12.5, rivers 4.5, rocks 2.0, water
+0.9, biomes 0.6, ice 0.3, so 329. On the disk it takes up to 64 MB more: fjall keeps its last journal.
 
 ## Natural wonders
 

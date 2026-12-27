@@ -13,7 +13,9 @@ use world_builder::progress;
 use world_builder::seams::Row;
 use world_builder::sheet;
 use world_builder::whole::Whole;
-use world_store::tiles::{self, ATLAS, DRY, Layer, Region, Store, TOP, Wide, to_soil, to_steps};
+use world_store::tiles::{
+    self, ALL_BARE, ATLAS, DRY, Layer, Region, Store, TOP, Wide, to_soil, to_steps,
+};
 
 const USAGE: &str = "\
 bake WORLD.npz DEPTH FOLDER [MEGABYTES] [--progress]
@@ -27,6 +29,10 @@ const MARGIN: usize = 16;
 /// Cells of the atlas on a side of a part. The first that the card has room for. Parts of
 /// 256 take as long, three times the room, and hold more empty sea.
 const PARTS: [usize; 2] = [128, 64];
+/// Slopes where the ground begins to be bare rock, and where all of it is.
+const BARE: [f32; 2] = [0.62, 0.98];
+/// Depth of ice in metres that hides all rock.
+const HIDDEN: f64 = 6.0;
 /// For each level of rivers: the least flow in m3/s, and points in a cell of the atlas.
 const RIVERS: [(f32, usize); 3] = [(0.0, 4), (1.0, 2), (10.0, 1)];
 
@@ -87,6 +93,11 @@ fn bake(world: &str, depth: usize, folder: &Path, most: Option<usize>) -> Result
     let surface = |v: Option<f32>| v.map_or(DRY, to_steps);
     let mut heights = atlas(Layer::Height, &|c| to_steps(land.ground(c).0));
     let mut soils = atlas(Layer::Soil, &|c| to_soil(land.ground(c).1));
+    let mut bares = atlas(Layer::Bare, &|_| 0);
+    let ice = load(Path::new(world), &["fine_ice"])?.remove(0).values;
+    let Values::F32(ice) = ice else {
+        unreachable!("depths");
+    };
     let mut waters = atlas(Layer::Water, &|c| surface(land.water(c)));
     let (side, around) = (part * times, margin * times);
     let mut south: Option<Row> = None;
@@ -111,6 +122,21 @@ fn bake(world: &str, depth: usize, folder: &Path, most: Option<usize>) -> Result
                 let region =
                     |values| Region::new((from.0 * times, from.1 * times), level, side, values);
                 let (z, soil) = done.chunk(east);
+                let thin = |c: usize| {
+                    let at = |k: usize, from: usize| (k as f64 + 0.5) / times as f64 + from as f64;
+                    let at = (at(c % side, from.0), at(c / side, from.1));
+                    1.0 - land.grid.between(|c| [ice[c] as f64 / HIDDEN], at)[0].min(1.0)
+                };
+                let bare = bare(&z, side, grid::side(level) as f32);
+                let bare = bare.into_iter().enumerate();
+                let bare = bare.map(|(c, v)| {
+                    if v > 0 {
+                        (v as f64 * thin(c)) as i32
+                    } else {
+                        0
+                    }
+                });
+                store.add(bare_region(from, times, side, bare.collect()), &mut bares)?;
                 store.add(region(z.into_iter().map(to_steps).collect()), &mut heights)?;
                 store.add(
                     region(soil.into_iter().map(i32::from).collect()),
@@ -127,7 +153,7 @@ fn bake(world: &str, depth: usize, folder: &Path, most: Option<usize>) -> Result
     }
     progress::part(1.0, "rocks, biomes and rivers are written down");
     let same = load(Path::new(world), &["fine_ice", "fine_biome", "fine_rock"])?;
-    let mut all = vec![heights, soils, waters];
+    let mut all = vec![heights, soils, waters, bares];
     let kinds = [Layer::Ice, Layer::Biome, Layer::Rock];
     all.extend(kinds.into_iter().zip(same).map(|(layer, from)| {
         let values = match from.values {
@@ -167,6 +193,39 @@ fn bake(world: &str, depth: usize, folder: &Path, most: Option<usize>) -> Result
     let places: Vec<_> = places.iter().map(|c| (c % cols, c / cols)).collect();
     read(&store, level, &places)?;
     Ok(())
+}
+
+/// The share of bare rock that is kept: on cells of 82 m, as the game frays its borders with
+/// noise, and finer cells would take as much room again.
+fn bare_region(from: (usize, usize), times: usize, side: usize, mut bare: Vec<i32>) -> Region {
+    let (mut n, mut times) = (side, times);
+    while times > LEVELS[0].0 {
+        let four = |c: usize| {
+            let at = c / (n / 2) * 2 * n + c % (n / 2) * 2;
+            (bare[at] + bare[at + 1] + bare[at + n] + bare[at + n + 1] + 2) / 4
+        };
+        bare = (0..n * n / 4).map(four).collect();
+        (n, times) = (n / 2, times / 2);
+    }
+    let level = ATLAS - times.ilog2();
+    Region::new((from.0 * times, from.1 * times), level, n, bare)
+}
+
+/// How much of each cell is bare rock, from the slope of `n` by `n` heights, `h` metres apart.
+fn bare(z: &[f32], n: usize, h: f32) -> Vec<i32> {
+    let slope = |low: usize, high: usize, step: usize| {
+        (z[high] - z[low]) / (((high - low) / step).max(1) as f32 * h)
+    };
+    let part = |c: usize| {
+        let (i, j) = (c / n, c % n);
+        let east = slope(c - (j > 0) as usize, c + (j + 1 < n) as usize, 1);
+        let south = if i > 0 { c - n } else { c };
+        let north = if i + 1 < n { c + n } else { c };
+        let steep = east.hypot(slope(south, north, n));
+        let part = grid::ramp(((steep - BARE[0]) / (BARE[1] - BARE[0])) as f64);
+        (part * ALL_BARE as f64).round() as i32
+    };
+    (0..n * n).map(part).collect()
 }
 
 fn sizes(store: &Store) {
