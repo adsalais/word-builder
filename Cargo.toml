@@ -2,6 +2,7 @@
 name = "world-builder"
 version = "0.1.0"
 edition = "2024"
+default-run = "world-builder"
 
 [dependencies]
 png = "0.18.1"

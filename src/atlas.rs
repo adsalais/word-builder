@@ -22,7 +22,7 @@ use crate::wonders::{self, Coast, Lagoons, PinkLake, Verdict};
 use crate::world::{DT, World, YEAR};
 use crate::zones;
 use rayon::prelude::*;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
@@ -725,15 +725,34 @@ impl Atlas {
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        let mut file = ZipWriter::new(io::BufWriter::new(std::fs::File::create(path)?));
-        // Packing takes most of the time, so each layer is packed on its own.
-        let packed: Vec<io::Result<Vec<u8>>> = self.layers.par_iter().map(Layer::pack).collect();
-        for layer in packed {
-            let mut layer = ZipArchive::new(io::Cursor::new(layer?))?;
-            file.raw_copy_file(layer.by_index_raw(0)?)?;
-        }
-        file.finish()?.flush()
+        save(path, &self.layers)
     }
+}
+
+/// Write layers in the `.npz` format.
+pub fn save(path: &Path, layers: &[Layer]) -> io::Result<()> {
+    let mut file = ZipWriter::new(io::BufWriter::new(std::fs::File::create(path)?));
+    // Packing takes most of the time, so each layer is packed on its own.
+    let packed: Vec<io::Result<Vec<u8>>> = layers.par_iter().map(Layer::pack).collect();
+    for layer in packed {
+        let mut layer = ZipArchive::new(io::Cursor::new(layer?))?;
+        file.raw_copy_file(layer.by_index_raw(0)?)?;
+    }
+    file.finish()?.flush()
+}
+
+/// Read some layers of a saved atlas, in the order of `names`.
+pub fn load(path: &Path, names: &[&'static str]) -> io::Result<Vec<Layer>> {
+    let read = |&name: &&'static str| {
+        let file = io::BufReader::new(std::fs::File::open(path)?);
+        let mut file = ZipArchive::new(file)?;
+        let mut data = Vec::new();
+        file.by_name(&format!("{name}.npy"))?
+            .read_to_end(&mut data)?;
+        Layer::parse(name, &data)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("layer {name}")))
+    };
+    names.par_iter().map(read).collect()
 }
 
 impl Layer {
@@ -744,6 +763,36 @@ impl Layer {
         file.start_file(format!("{}.npy", self.name), options)?;
         self.write(&mut file)?;
         Ok(file.finish()?.into_inner())
+    }
+
+    /// The opposite of `write`.
+    fn parse(name: &'static str, data: &[u8]) -> Option<Self> {
+        fn values<const N: usize, T>(data: &[u8], f: impl Fn([u8; N]) -> T) -> Vec<T> {
+            data.as_chunks().0.iter().map(|&v| f(v)).collect()
+        }
+        let start = 10 + u16::from_le_bytes(data.get(8..10)?.try_into().ok()?) as usize;
+        let header = std::str::from_utf8(data.get(10..start)?).ok()?;
+        let data = &data[start..];
+        let kind = header.split("'descr': '").nth(1)?.split('\'').next()?;
+        let sides = header.split("'shape': (").nth(1)?.split(')').next()?;
+        let sides = sides.split(',').map(str::trim).filter(|v| !v.is_empty());
+        let shape = sides.map(|v| v.parse().ok()).collect::<Option<Vec<_>>>()?;
+        let values = match kind {
+            "|b1" => Values::Bool(data.iter().map(|&v| v != 0).collect()),
+            "|u1" => Values::U8(data.to_vec()),
+            "|i1" => Values::I8(values(data, i8::from_le_bytes)),
+            "<i2" => Values::I16(values(data, i16::from_le_bytes)),
+            "<i4" => Values::I32(values(data, i32::from_le_bytes)),
+            "<u4" => Values::U32(values(data, u32::from_le_bytes)),
+            "<f4" => Values::F32(values(data, f32::from_le_bytes)),
+            "<f8" => Values::F64(values(data, f64::from_le_bytes)),
+            _ => return None,
+        };
+        Some(Layer {
+            name,
+            shape,
+            values,
+        })
     }
 
     fn write(&self, out: &mut impl Write) -> io::Result<()> {
