@@ -4,7 +4,7 @@ use std::process::exit;
 use world_builder::atlas::Atlas;
 use world_builder::relief::Relief;
 use world_builder::world::{Settings, World};
-use world_builder::{beaches, dunes, reefs, wonders};
+use world_builder::{beaches, dunes, hollows, reefs, wonders};
 
 const USAGE: &str = "\
 world-builder [options]
@@ -101,6 +101,7 @@ fn main() {
             e.year, e.level, e.peak, e.ice, e.river, e.export
         );
     }
+    world.hollow();
     let written = |path: &Path, result: io::Result<()>| {
         if let Err(error) = result {
             eprintln!("cannot write {}: {error}", path.display());
@@ -115,6 +116,7 @@ fn main() {
         drop(world);
         dunes::raise(&atlas.life, &mut relief);
         wonders::raise(&atlas.life, &mut relief);
+        hollows::raise(&atlas.life, &mut relief);
         reefs::raise(&atlas.life, &mut relief);
         beaches::lay(&atlas.life, &mut relief);
         let biome = atlas.life.biomes(&relief);
