@@ -19,6 +19,7 @@ use std::io;
 use std::ops::Range;
 use std::path::Path;
 use std::time::Instant;
+pub(crate) use world_store::courses::RIVER;
 
 /// Cells of each grid in one cell of the atlas, and the rounds of erosion there.
 /// They are the levels 13 to 10 of the game: 82, 41, 20 and 10 m.
@@ -34,8 +35,6 @@ const LOOSE: f32 = 0.01;
 pub(crate) const SETTLE: f32 = 1.0;
 /// How far the load may settle above the ground of the atlas, in metres.
 const FILL: f32 = 2.0;
-/// Least flow of a river that the atlas owns.
-pub(crate) const RIVER: f32 = 0.05;
 /// Around a cell, as (row, column). `7 - k` is the opposite of `k`.
 const AROUND: [(isize, isize); 8] = crate::grid::AROUND;
 

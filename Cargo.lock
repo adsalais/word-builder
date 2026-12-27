@@ -1812,7 +1812,6 @@ name = "world-builder"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
- "fjall",
  "half",
  "png",
  "pollster",
@@ -1821,7 +1820,16 @@ dependencies = [
  "rustfft",
  "sha2",
  "wgpu",
+ "world-store",
  "zip",
+]
+
+[[package]]
+name = "world-store"
+version = "0.1.0"
+dependencies = [
+ "fjall",
+ "rayon",
 ]
 
 [[package]]

@@ -36,8 +36,11 @@ Diverse and surprising landscapes matter more than physical accuracy.
   `local.rs` carves finer cells into a region of a saved atlas, `gpu.rs` and
   `erode.wgsl` do the erosion itself on the graphics card.
   `whole.rs` carves the whole world at 82 m, in chunks that advance together.
-  `seams.rs` joins the chunks of the finer cells. `tiles.rs` keeps the layers of
-  all levels in a store, `courses.rs` the rivers as curves. `bits.rs` packs their numbers.
+  `seams.rs` joins the chunks of the finer cells. `courses.rs` turns the rivers into
+  curves. `sheet.rs` writes what the game must know of a world, and where it starts.
+- `store/`: the crate `world-store`, which the game (`../karst-core`) uses too.
+  `tiles.rs` keeps the layers of all levels, `courses.rs` packs the rivers, `about.rs`
+  is the sheet and `bits.rs` packs numbers. What changes there changes for both.
 - `worlds/`: atlases and pictures made by the Rust version, not in git.
 - `experiments/`: the Python prototype the Rust was ported from. It is kept but
   no longer updated: the Rust has moved on, and the same seed gives another
@@ -171,9 +174,10 @@ badlands, from 0 to 1.
 
 ## Finer relief on the graphics card
 
-A draft: the game does not read its tiles yet.
+The game reads these tiles: `karst-world` in `../karst-core`. Its trial world is
+`worlds/game-42`, baked at depth 2.
 
-    cargo run --release --bin bake -- worlds/world-42.npz 2 worlds/tiles-42
+    cargo run --release --bin bake -- worlds/world-42.npz 2 worlds/game-42
     cargo run --release --bin local -- worlds/world-42.npz 512 1920 256 16 2 gpu patch.npz
 
 `bake` carves a whole world at 82 m (depth 1), 41 m (2) or 20 m (3, not tried on a whole
@@ -214,6 +218,10 @@ A tile that adds nearly nothing is left out with those under it.
   what most of the four under it are. Never average them.
 - Heights, soil and water go down to the finest level. Ice, biomes and rocks stop at 328 m, as
   the atlas knows no more, and finer tiles repeat them: the game must fray their borders.
+- `about` holds the sheet: seed, size, finest level, start, names and colours of the
+  biomes, and the wonders. It is written last, so a world without one was not finished.
+  Raise `FORMAT` in `about.rs` when older worlds can no longer be read.
+- `Store::area` reads a block of tiles and each parent once: 40% less time than one by one.
 - `rivers` holds curves, not cells: points with place, surface and flow, in tiles of level 15
   (all rivers), 16 (from 1 m3/s) and 17 (from 10 m3/s).
 

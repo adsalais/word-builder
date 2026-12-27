@@ -11,10 +11,12 @@
 //! A tile that would add nearly nothing is left out with all those under it: plains and
 //! sea floors stop at wide cells.
 
+use crate::about::About;
 use crate::bits::{Bits, Reader};
 use crate::courses::{self, Course};
 use fjall::{Database, Keyspace, KeyspaceCreateOptions, PersistMode};
 use rayon::prelude::*;
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -28,6 +30,11 @@ pub const ATLAS: u32 = 15;
 pub const STEP: f32 = 1.0 / 16.0;
 /// What a cell of `Water` holds on dry land.
 pub const DRY: i32 = i32::MIN;
+/// Side in metres of a cell of `level`: 2^level cm.
+pub fn side(level: u32) -> f64 {
+    (1u64 << level) as f64 / 100.0
+}
+
 /// Cells of the parent under a tile, on a side.
 const HALF: usize = SIDE / 2;
 /// Cells on a side of the blocks that share one length of code.
@@ -43,9 +50,9 @@ pub enum Layer {
     Ice,
     /// Surface of the lakes and the sea, in steps of `STEP`, or `DRY`.
     Water,
-    /// Number in `biomes::BIOMES`.
+    /// Number in the biomes of `About`.
     Biome,
-    /// Number in `rock::KINDS`.
+    /// Number of a kind of rock.
     Rock,
 }
 
@@ -115,6 +122,7 @@ pub struct Store {
     db: Database,
     layers: Vec<Keyspace>,
     rivers: Keyspace,
+    about: Keyspace,
     /// What was written, for each layer and level. The rivers come last.
     pub counts: Mutex<Vec<[Count; TOP as usize + 1]>>,
 }
@@ -437,6 +445,7 @@ impl Store {
         Ok(Store {
             layers: layers.into_iter().collect::<fjall::Result<_>>()?,
             rivers: keyspace("rivers")?,
+            about: keyspace("about")?,
             counts: Mutex::new(vec![Default::default(); Layer::ALL.len() + 1]),
             db,
         })
@@ -571,22 +580,34 @@ impl Store {
         if courses.is_empty() {
             return Ok(());
         }
-        let bytes = courses::pack(courses, parts, crate::grid::side(ATLAS));
+        let bytes = courses::pack(courses, parts, side(ATLAS));
         self.count(Layer::ALL.len(), level, bytes.len());
         self.rivers.insert(key(level, x, y), bytes)
     }
 
     pub fn rivers(&self, level: u32, x: usize, y: usize) -> fjall::Result<Vec<Course>> {
         let bytes = self.rivers.get(key(level, x, y))?;
-        Ok(bytes.map_or(Vec::new(), |b| {
-            courses::unpack(&b, crate::grid::side(ATLAS))
-        }))
+        Ok(bytes.map_or(Vec::new(), |b| courses::unpack(&b, side(ATLAS))))
+    }
+
+    /// Write the sheet that tells what world this is.
+    pub fn describe(&self, about: &About) -> fjall::Result<()> {
+        self.about.insert("about", about.to_string())
+    }
+
+    /// The sheet, or why this is not a world that can be read.
+    pub fn about(&self) -> Result<About, String> {
+        let bytes = self.about.get("about").map_err(|e| e.to_string())?;
+        let bytes = bytes.ok_or("the world has no sheet that describes it")?;
+        std::str::from_utf8(&bytes)
+            .map_err(|e| e.to_string())?
+            .parse()
     }
 
     /// Have all of it on the disk for good, and once only: the journal holds a second copy
     /// of each tile until its keyspace is written out.
     pub fn finish(&self) -> fjall::Result<()> {
-        for keyspace in self.layers.iter().chain([&self.rivers]) {
+        for keyspace in self.layers.iter().chain([&self.rivers, &self.about]) {
             keyspace.rotate_memtable_and_wait()?;
         }
         self.db.persist(PersistMode::SyncAll)
@@ -630,6 +651,40 @@ impl Store {
         })
     }
 
+    /// All tiles of an area, row after row from the south-west: none outside the map. Each
+    /// tile above them is read once, whatever number of them it holds.
+    pub fn area(
+        &self,
+        layer: Layer,
+        level: u32,
+        [columns, rows]: [RangeInclusive<i64>; 2],
+    ) -> fjall::Result<Vec<Option<Tile>>> {
+        let places = || {
+            rows.clone()
+                .flat_map(|y| columns.clone().map(move |x| (x, y)))
+        };
+        if level == TOP {
+            // (The place of no tile lies outside the map.)
+            let place = |v: i64| usize::try_from(v).unwrap_or(u32::MAX as usize);
+            return places()
+                .map(|(x, y)| self.top(layer, place(x), place(y)))
+                .collect();
+        }
+        let half = |r: &RangeInclusive<i64>| r.start().div_euclid(2)..=r.end().div_euclid(2);
+        let (east, north) = (half(&columns), half(&rows));
+        let (west, south, wide) = (*east.start(), *north.start(), east.clone().count());
+        let above = self.area(layer, level + 1, [east, north])?;
+        let child = |(x, y): (i64, i64)| {
+            let k = (y.div_euclid(2) - south) as usize * wide + (x.div_euclid(2) - west) as usize;
+            let parent = above[k].as_ref();
+            // (Only the places of the map have a parent.)
+            parent
+                .map(|parent| self.child(layer, (level, x as usize, y as usize), parent))
+                .transpose()
+        };
+        places().map(child).collect()
+    }
+
     /// A tile alone. Reads all those above it, which the game has already.
     pub fn tile(
         &self,
@@ -651,7 +706,6 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::noise::Noise;
 
     #[test]
     fn four_cells_come_back_from_their_mean() {
@@ -702,15 +756,11 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("tiles-{}", std::process::id()));
         // One chunk of 256 cells of the atlas, in four regions of finer cells.
         let (level, wide, n) = (ATLAS - 1, 256, 512);
-        let hills = Noise::new(5, 1, 30.0);
+        let hills = |x: f64, y: f64| (x / 11.0).sin() * (y / 17.0 + x / 40.0).cos();
         // Hills in the west, a gentle slope in the east.
         let height = |c: usize| {
             let (x, y) = ((c % n) as f64, (c / n) as f64);
-            let hill = if x < 250.0 {
-                200.0 * hills.at(x, y)
-            } else {
-                0.0
-            };
+            let hill = if x < 250.0 { 200.0 * hills(x, y) } else { 0.0 };
             (300.0 + 0.5 * y + hill) as f32
         };
         let z: Vec<f32> = (0..n * n).map(height).collect();
@@ -754,6 +804,14 @@ mod tests {
         }
         assert!(store.counts.lock().unwrap()[0][level as usize].left_out >= 24);
         assert!(store.tile(Layer::Height, level, 8, 0).unwrap().is_none());
+        let area = store.area(Layer::Height, level, [-1..=8, 2..=3]).unwrap();
+        for (k, tile) in area.into_iter().enumerate() {
+            let (x, y) = (k as i64 % 10 - 1, 2 + k / 10);
+            let alone = (0..8)
+                .contains(&x)
+                .then(|| store.tile(Layer::Height, level, x as usize, y));
+            assert_eq!(tile, alone.and_then(|t| t.unwrap()));
+        }
         drop(store);
         std::fs::remove_dir_all(folder).unwrap();
     }

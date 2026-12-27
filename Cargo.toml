@@ -1,3 +1,6 @@
+[workspace]
+members = ["store"]
+
 [package]
 name = "world-builder"
 version = "0.1.0"
@@ -6,7 +9,6 @@ default-run = "world-builder"
 
 [dependencies]
 bytemuck = { version = "1", features = ["derive"] }
-fjall = "3"
 half = "2"
 png = "0.18.1"
 pollster = "0.4"
@@ -15,6 +17,7 @@ realfft = "3.5.1"
 rustfft = "6.4.1"
 sha2 = "0.11.3"
 wgpu = "31"
+world-store = { path = "store" }
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 
 [profile.dev]

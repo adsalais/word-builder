@@ -10,8 +10,9 @@ use world_builder::gpu::Gpu;
 use world_builder::grid;
 use world_builder::local::{LEVELS, Land};
 use world_builder::seams::Row;
-use world_builder::tiles::{self, ATLAS, DRY, Layer, Region, Store, TOP, Wide, to_soil, to_steps};
+use world_builder::sheet;
 use world_builder::whole::Whole;
+use world_store::tiles::{self, ATLAS, DRY, Layer, Region, Store, TOP, Wide, to_soil, to_steps};
 
 const USAGE: &str = "\
 bake WORLD.npz DEPTH FOLDER [MEGABYTES]
@@ -136,6 +137,8 @@ fn bake(world: &str, depth: usize, folder: &Path, most: Option<usize>) -> Result
             store.add_rivers((level, x, y), &courses, points)?;
         }
     }
+    // Last, so that a world that was not finished has none.
+    store.describe(&sheet::about(Path::new(world), level)?)?;
     store.finish()?;
     println!(
         "{:.0} m and the store: {:.1} s",
@@ -175,7 +178,7 @@ fn sizes(store: &Store) {
 }
 
 /// How long all layers of a tile take to read, with the parents in memory.
-fn read(store: &Store, level: u32, places: &[(usize, usize)]) -> fjall::Result<()> {
+fn read(store: &Store, level: u32, places: &[(usize, usize)]) -> Result<(), Failure> {
     let wide = 1 << (ATLAS - level);
     let place = |&(x, y): &(usize, usize)| (x * wide / tiles::SIDE, y * wide / tiles::SIDE);
     let mut spent = 0.0;
