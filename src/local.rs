@@ -1,13 +1,14 @@
-//! Relief of 8 m, carved on demand around the player. A patch reads the saved
-//! atlas and nothing else, so it is the same whenever and in whatever order it
+//! Relief finer than that of the atlas, down to cells of 10 m. A region reads the
+//! saved atlas and nothing else, so it is the same whenever and in whatever order it
 //! is made. Heights in metres above the sea, water in m3/s.
 //!
 //! Streams cut, slopes creep, and what they wear moves down and settles. Wide
 //! shapes form on wide cells first, as a finer grid carries water no faster.
 //! The rivers of the atlas keep their course, their flow and their level: they
-//! hold together patches that never see each other.
+//! hold together regions that never see each other.
 
 use crate::atlas::{Layer, Values, load};
+use crate::gpu::Gpu;
 use crate::grid::Grid;
 use crate::noise::Noise;
 use crate::rivers::section;
@@ -16,20 +17,20 @@ use crate::world::YEAR;
 use rayon::prelude::*;
 use std::io;
 use std::path::Path;
+use std::time::Instant;
 
-/// Side of a patch in metres.
-pub const SIDE: f64 = 4000.0;
 /// Cells of each grid in one cell of the atlas, and the rounds of erosion there.
-const LEVELS: [(usize, usize); 4] = [(4, 60), (8, 60), (16, 50), (32, 40)];
+/// They are the levels 13 to 10 of the game: 82, 41, 20 and 10 m.
+pub const LEVELS: [(usize, usize); 4] = [(4, 60), (8, 60), (16, 50), (32, 40)];
 /// Steps that water takes in one round, and those of what it carries.
-const HOPS: usize = 16;
-const CARRIED: usize = 6;
+pub(crate) const HOPS: usize = 16;
+pub(crate) const CARRIED: usize = 6;
 /// Part of each drop that loose ground creeps down in one round.
 const LOOSE: f32 = 0.01;
 /// How fast the load settles where the water is only that of the cell itself. More
 /// water holds it longer. Were it to depend on the slope, the ground would settle in
 /// waves.
-const SETTLE: f32 = 1.0;
+pub(crate) const SETTLE: f32 = 1.0;
 /// How far the load may settle above the ground of the atlas, in metres.
 const FILL: f32 = 2.0;
 /// Least flow of a river that the atlas owns.
@@ -39,12 +40,13 @@ const AROUND: [(isize, isize); 8] = crate::grid::AROUND;
 
 /// What the patches read from an atlas.
 pub struct Land {
-    grid: Grid,
+    pub grid: Grid,
     /// Ground, and surface of the water where there is some.
     z: Vec<f32>,
     top: Vec<f32>,
     /// Lakes and sea.
     wet: Vec<bool>,
+    sea: Vec<bool>,
     flow: Vec<f32>,
     soil: Vec<f32>,
     rock: Vec<u8>,
@@ -76,6 +78,8 @@ pub struct Patch {
     pub wet: Vec<bool>,
     /// Flow of the streams.
     pub flow: Vec<f32>,
+    /// Seconds spent in the erosion itself.
+    pub erosion: f64,
 }
 
 impl Frame {
@@ -132,7 +136,7 @@ impl Land {
         let grid = |rows, cols, h: i32| Grid {
             rows,
             cols,
-            h: h as f64,
+            h: h as f64 / 100.0,
             pad: 0,
         };
         // Dry air takes most of a small rain.
@@ -168,12 +172,21 @@ impl Land {
             shore: Noise::new(seed, 382, 180.0),
             grid,
             z,
+            sea,
             flow,
             soil,
             rock,
             runoff,
             wide,
         }
+    }
+
+    /// Whether a region holds no land, margin included.
+    pub fn is_sea(&self, (east, north): (usize, usize), side: usize, margin: usize) -> bool {
+        let range =
+            |from: usize, n: usize| from.saturating_sub(margin)..(from + side + margin).min(n);
+        range(north, self.grid.rows)
+            .all(|i| range(east, self.grid.cols).all(|j| self.sea[i * self.grid.cols + j]))
     }
 
     /// Cell of the atlas around a place in metres.
@@ -237,18 +250,18 @@ impl Land {
 }
 
 /// What does not change while one grid erodes.
-struct Setting {
+pub(crate) struct Setting {
     /// Lakes and sea, and the rim: they take what arrives, and stay as they are.
-    fixed: Vec<bool>,
-    wet: Vec<bool>,
+    pub fixed: Vec<bool>,
+    pub wet: Vec<bool>,
     /// Flow of the rivers of the atlas, zero elsewhere, and their bed, infinite
     /// elsewhere.
-    river: Vec<f32>,
-    bed: Vec<f32>,
+    pub river: Vec<f32>,
+    pub bed: Vec<f32>,
     /// Water that each cell adds.
-    rain: Vec<f32>,
+    pub rain: Vec<f32>,
     /// Part of the work of the water that wears the rock.
-    ease: Vec<f32>,
+    pub ease: Vec<f32>,
 }
 
 impl Setting {
@@ -381,13 +394,21 @@ impl Land {
         (flow, bed)
     }
 
-    /// Carve the patch that starts `SIDE` times (east, north) from the corner of
-    /// the world. `margin` is the land around it that is carved with it, in
-    /// metres, and kept in the result.
-    pub fn carve(&self, (east, north): (usize, usize), margin: f64) -> Patch {
-        let around = (margin / self.grid.h).ceil();
-        let cells = (SIDE / self.grid.h + 2.0 * around) as usize;
-        let corner = [east, north].map(|k| k as f64 * SIDE - around * self.grid.h);
+    /// Carve `side` by `side` cells of the atlas from the cell (east, north), on the
+    /// first `depth` grids of `LEVELS`, on the graphics card if there is one. `margin`
+    /// more cells are carved all around, and kept in the result.
+    pub fn carve(
+        &self,
+        (east, north): (usize, usize),
+        side: usize,
+        margin: usize,
+        depth: usize,
+        gpu: Option<&Gpu>,
+    ) -> Patch {
+        let cells = side + 2 * margin;
+        let corner = [east, north].map(|k| (k as f64 - margin as f64) * self.grid.h);
+        let levels = &LEVELS[..depth];
+        let mut spent = 0.0;
         let frame = |times: usize| Frame {
             corner,
             n: cells * times,
@@ -409,7 +430,7 @@ impl Land {
             load: vec![0.0; first.n * first.n],
         };
         let mut wet = Vec::new();
-        for (level, &(times, rounds)) in LEVELS.iter().enumerate() {
+        for (level, &(times, rounds)) in levels.iter().enumerate() {
             let frame = frame(times);
             if level > 0 {
                 state = state.finer(&frame);
@@ -417,19 +438,25 @@ impl Land {
             self.roughen(&frame, level, &mut state.z);
             let set = Setting::new(self, &frame, times == 32, &mut state.z);
             let before = state.z.clone();
-            state.erode(&frame, &set, rounds);
-            if times < 32 {
+            let start = Instant::now();
+            match gpu {
+                Some(gpu) => gpu.erode(&mut state, frame.n, frame.h as f32, &set, rounds),
+                None => state.erode(&frame, &set, rounds),
+            }
+            spent += start.elapsed().as_secs_f64();
+            if level + 1 < levels.len() {
                 self.lift(&frame, times, &set, &before, &mut state.z);
             }
             wet = set.wet;
-            if level == LEVELS.len() - 1 {
+            if level == levels.len() - 1 {
                 for (water, river) in state.water.iter_mut().zip(&set.river) {
                     *water = water.max(*river);
                 }
             }
         }
         Patch {
-            frame: frame(32),
+            erosion: spent,
+            frame: frame(levels[levels.len() - 1].0),
             z: state.z,
             soil: state.soil,
             wet,
@@ -494,16 +521,16 @@ impl Land {
 }
 
 /// The ground while it erodes.
-struct State {
-    z: Vec<f32>,
+pub(crate) struct State {
+    pub z: Vec<f32>,
     /// Loose ground, part of the height.
-    soil: Vec<f32>,
-    water: Vec<f32>,
+    pub soil: Vec<f32>,
+    pub water: Vec<f32>,
     /// Ground of the atlas. The load does not fill valleys above it, as all patches
     /// agree on it.
-    full: Vec<f32>,
+    pub full: Vec<f32>,
     /// What the water carries, as a depth of ground.
-    load: Vec<f32>,
+    pub load: Vec<f32>,
 }
 
 /// Change the inner cells row by row. `f` gets the first cell of the row.
@@ -581,7 +608,9 @@ impl State {
         }
     }
 
-    fn erode(&mut self, frame: &Frame, set: &Setting, rounds: usize) {
+    // Numbered loops over several rows at once are what the compiler makes fast.
+    #[allow(clippy::needless_range_loop)]
+    pub(crate) fn erode(&mut self, frame: &Frame, set: &Setting, rounds: usize) {
         let (n, h) = (frame.n, frame.h as f32);
         let cells = n * n;
         let far: [f32; 8] = AROUND.map(|(i, j)| 1.0 / (h * ((i * i + j * j) as f32).sqrt()));

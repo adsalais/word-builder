@@ -33,6 +33,8 @@ Diverse and surprising landscapes matter more than physical accuracy.
   `beaches.rs` lays sand at the bottom of bays and behind reefs.
   `reefs.rs` raises old volcanoes in the open sea, then grows the coral reefs on
   the fine relief.
+  `local.rs` carves finer cells into a region of a saved atlas, `gpu.rs` and
+  `erode.wgsl` do the erosion itself on the graphics card.
 - `worlds/`: atlases and pictures made by the Rust version, not in git.
 - `experiments/`: the Python prototype the Rust was ported from. It is kept but
   no longer updated: the Rust has moved on, and the same seed gives another
@@ -163,6 +165,26 @@ borders follow straight bands of rain and latitude.
 
 The layer `salt_lake` marks the salt lakes, and `badlands` how much of each cell is
 badlands, from 0 to 1.
+
+## Finer relief on the graphics card
+
+A draft: it writes no tiles for the game yet.
+
+    cargo run --release --bin bake -- worlds/world-42.npz 16 1 worlds/bake-42.npz
+    cargo run --release --bin local -- worlds/world-42.npz 512 1920 256 16 2 gpu patch.npz
+
+`bake` carves the whole world, one chunk of 84 km after the other, at 82 m (depth 1),
+41 m (2) or 20 m (3), and tells how far the chunks differ where they meet. `local` carves
+one region, also down to 10 m. Neither sees more than its region and the margin.
+
+- `State::erode` in `local.rs` and `erode.wgsl` do the same steps. Change both: a test
+  compares them. The card is about 20 times faster. It does not give the same bytes.
+- Measured on an RTX 3060 Laptop: the whole world in 42 s at 82 m, 203 s at 41 m. A
+  chunk takes 0.2 GB of the card at 82 m, 0.75 at 41 m, 2.4 at 20 m.
+- At 82 m, a margin of 16 cells of the atlas leaves 1% of the border cells more than 1 m
+  apart, one of 8 cells more than 5 m. At 41 m, 16 cells leave 1% more than 3 m apart.
+- The simulation itself stays on the processor: no function takes more than a tenth of
+  its time, and rivers and lakes need the whole map in order.
 
 ## Natural wonders
 
