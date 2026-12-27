@@ -1,8 +1,11 @@
 //! Local erosion on the graphics card, one level of one region at a time. The steps
 //! are those of `State::erode`, in `erode.wgsl`.
 
-use crate::local::{CARRIED, HOPS, SETTLE, Setting, State};
+use crate::local::{CARRIED, HOPS, SETTLE, Setting, State, ease};
 use bytemuck::{Pod, Zeroable, cast_slice};
+use rayon::prelude::*;
+use std::num::NonZeroU64;
+use std::sync::Mutex;
 use wgpu::BufferUsages as U;
 
 /// Rounds sent at once. Longer work could freeze a screen on the same card.
@@ -15,7 +18,22 @@ pub struct Gpu {
     /// In the order of `STEPS`.
     pipelines: Vec<wgpu::ComputePipeline>,
     pub name: String,
+    /// Kept from one region to the next: making them takes as long as the work itself.
+    buffers: Mutex<Option<Buffers>>,
 }
+
+/// Room for regions of up to `cells` cells.
+struct Buffers {
+    cells: usize,
+    size: wgpu::Buffer,
+    /// In the order of the bindings, after `size`.
+    cell: Vec<wgpu::Buffer>,
+    read: wgpu::Buffer,
+}
+
+/// Numbers in a cell of each buffer: runoff, setting, ground and its copy, water and its
+/// copy, soil, load, what moves, shares, slope and rate of the creep.
+const WIDTHS: [usize; 12] = [1, 4, 1, 1, 1, 1, 1, 1, 1, 4, 1, 1];
 
 const STEPS: [&str; 6] = ["route", "hop", "cut", "creep", "carry", "settle"];
 
@@ -82,6 +100,7 @@ impl Gpu {
             queue,
             layout,
             pipelines: pipelines.into(),
+            buffers: Mutex::new(None),
         })
     }
 
@@ -94,10 +113,14 @@ impl Gpu {
         })
     }
 
-    fn filled(&self, bytes: &[u8], usage: U) -> wgpu::Buffer {
-        let buffer = self.buffer(bytes.len(), usage | U::COPY_DST | U::COPY_SRC);
-        self.queue.write_buffer(&buffer, 0, bytes);
-        buffer
+    fn buffers(&self, cells: usize) -> Buffers {
+        let all = U::STORAGE | U::COPY_DST | U::COPY_SRC;
+        Buffers {
+            cells,
+            size: self.buffer(size_of::<Size>(), U::UNIFORM | U::COPY_DST),
+            cell: WIDTHS.map(|w| self.buffer(4 * w * cells, all)).into(),
+            read: self.buffer(16 * cells, U::COPY_DST | U::MAP_READ),
+        }
     }
 
     /// The same as `State::erode`, on `n` by `n` cells of `h` metres.
@@ -113,36 +136,60 @@ impl Gpu {
             settle: SETTLE,
         };
         let land: Vec<[f32; 4]> = (0..cells)
+            .into_par_iter()
             .map(|c| {
-                let ease = if set.fixed[c] { -1.0 } else { set.ease[c] };
+                let ease = if set.fixed[c] {
+                    -1.0
+                } else {
+                    ease(set.rock[c])
+                };
                 [ease, set.river[c], set.bed[c].min(1e30), state.full[c]]
             })
             .collect();
-        let size = self.filled(bytemuck::bytes_of(&size), U::UNIFORM);
-        let rain = self.filled(cast_slice(&set.rain), U::STORAGE);
-        let land = self.filled(cast_slice(&land), U::STORAGE);
-        let z = self.filled(cast_slice(&state.z), U::STORAGE);
-        let water = self.filled(cast_slice(&state.water), U::STORAGE);
-        let soil = self.filled(cast_slice(&state.soil), U::STORAGE);
-        let load = self.filled(cast_slice(&state.load), U::STORAGE);
-        let spare = |values: usize| self.buffer(4 * values * cells, U::STORAGE | U::COPY_SRC);
-        let (next_z, next_water, moved) = (spare(1), spare(1), spare(1));
-        let (share, slope, rate) = (spare(4), spare(1), spare(1));
+        let mut kept = self.buffers.lock().expect("no other thread failed");
+        if kept.as_ref().is_none_or(|b| b.cells < cells) {
+            // The old ones go first, or both would need room.
+            *kept = None;
+            _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+            *kept = Some(self.buffers(cells));
+        }
+        let buffers = kept.as_ref().expect("just made");
+        self.queue
+            .write_buffer(&buffers.size, 0, bytemuck::bytes_of(&size));
+        let fill = [
+            (0, cast_slice(&set.rain)),
+            (1, cast_slice(&land)),
+            (2, cast_slice(&state.z)),
+            (4, cast_slice(&state.water)),
+            (6, cast_slice(&state.soil)),
+            (7, cast_slice(&state.load)),
+        ];
+        for (k, bytes) in fill {
+            self.queue.write_buffer(&buffers.cell[k], 0, bytes);
+        }
         let group = |swap_z: bool, swap_water: bool| {
-            let pair = |a, b, swap: bool| if swap { [b, a] } else { [a, b] };
-            let [z, next_z] = pair(&z, &next_z, swap_z);
-            let [water, next_water] = pair(&water, &next_water, swap_water);
-            let all = [
-                &size, &rain, &land, z, next_z, water, next_water, &soil, &load, &moved, &share,
-                &slope, &rate,
-            ];
-            let entries: Vec<_> = (0..)
-                .zip(all)
-                .map(|(binding, buffer)| wgpu::BindGroupEntry {
+            let mut order: [usize; 12] = std::array::from_fn(|k| k);
+            if swap_z {
+                order.swap(2, 3);
+            }
+            if swap_water {
+                order.swap(4, 5);
+            }
+            let mut entries = vec![wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffers.size.as_entire_binding(),
+            }];
+            entries.extend(order.iter().zip(1..).map(|(&k, binding)| {
+                let part = wgpu::BufferBinding {
+                    buffer: &buffers.cell[k],
+                    offset: 0,
+                    size: NonZeroU64::new(4 * (WIDTHS[k] * cells) as u64),
+                };
+                wgpu::BindGroupEntry {
                     binding,
-                    resource: buffer.as_entire_binding(),
-                })
-                .collect();
+                    resource: wgpu::BindingResource::Buffer(part),
+                }
+            }));
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout: &self.layout,
@@ -184,22 +231,21 @@ impl Gpu {
             self.queue.submit([encoder.finish()]);
         }
         // Read back what the next level needs.
-        let z = if swap_z { &next_z } else { &z };
-        let water = if swap_water { &next_water } else { &water };
+        let order = [2 + swap_z as usize, 6, 4 + swap_water as usize, 7];
         let one = 4 * cells as u64;
-        let read = self.buffer(4 * one as usize, U::COPY_DST | U::MAP_READ);
+        let read = &buffers.read;
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        for (k, from) in [z, &soil, water, &load].into_iter().enumerate() {
-            encoder.copy_buffer_to_buffer(from, 0, &read, k as u64 * one, one);
+        for (k, from) in order.into_iter().enumerate() {
+            encoder.copy_buffer_to_buffer(&buffers.cell[from], 0, read, k as u64 * one, one);
         }
         self.queue.submit([encoder.finish()]);
-        read.map_async(wgpu::MapMode::Read, .., |result| {
+        read.map_async(wgpu::MapMode::Read, ..4 * one, |result| {
             result.expect("memory of the graphics card")
         });
         self.device
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("the graphics card answers");
-        let bytes = read.get_mapped_range(..).expect("mapped above");
+        let bytes = read.get_mapped_range(..4 * one).expect("mapped above");
         let values: &[f32] = cast_slice(&bytes);
         let State {
             z,
@@ -211,6 +257,8 @@ impl Gpu {
         for (to, from) in [z, soil, water, load].into_iter().zip(values.chunks(cells)) {
             to.copy_from_slice(from);
         }
+        drop(bytes);
+        read.unmap();
     }
 }
 
@@ -256,7 +304,7 @@ mod tests {
                 .map(|c| if river(c) { 300.0 } else { f32::INFINITY })
                 .collect(),
             rain: vec![1e-4; cells],
-            ease: vec![0.6; cells],
+            rock: vec![crate::rock::LIMESTONE; cells],
         };
         let start = || State {
             full: z.iter().map(|z| z + 2.0).collect(),
@@ -272,15 +320,19 @@ mod tests {
         gpu.erode(&mut there, frame.n, frame.h as f32, &set, rounds);
         let changed = here.z.iter().zip(&z).filter(|(a, b)| (*a - *b).abs() > 1.0);
         assert!(changed.count() > cells / 10);
+        // Written so that what is not a number is far.
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
         for (a, b) in [
             (&here.z, &there.z),
             (&here.soil, &there.soil),
             (&here.load, &there.load),
         ] {
-            let far = a.iter().zip(b).filter(|(a, b)| (*a - *b).abs() > 0.05);
+            let far = a.iter().zip(b).filter(|(a, b)| !((*a - *b).abs() <= 0.05));
             assert!(far.count() < cells / 100);
         }
         let far = here.water.iter().zip(&there.water);
-        assert!(far.filter(|(a, b)| (*a - *b).abs() > 0.01 * *a).count() < cells / 100);
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
+        let far = far.filter(|(a, b)| !((*a - *b).abs() <= 0.01 * *a));
+        assert!(far.count() < cells / 100);
     }
 }

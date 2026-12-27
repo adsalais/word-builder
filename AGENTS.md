@@ -35,6 +35,9 @@ Diverse and surprising landscapes matter more than physical accuracy.
   the fine relief.
   `local.rs` carves finer cells into a region of a saved atlas, `gpu.rs` and
   `erode.wgsl` do the erosion itself on the graphics card.
+  `whole.rs` carves the whole world at 82 m, in chunks that advance together.
+  `seams.rs` joins the chunks of the finer cells. `tiles.rs` keeps the heights of all
+  levels in a store.
 - `worlds/`: atlases and pictures made by the Rust version, not in git.
 - `experiments/`: the Python prototype the Rust was ported from. It is kept but
   no longer updated: the Rust has moved on, and the same seed gives another
@@ -168,23 +171,37 @@ badlands, from 0 to 1.
 
 ## Finer relief on the graphics card
 
-A draft: it writes no tiles for the game yet.
+A draft: the game does not read its tiles yet, and they only hold heights.
 
-    cargo run --release --bin bake -- worlds/world-42.npz 16 1 worlds/bake-42.npz
+    cargo run --release --bin bake -- worlds/world-42.npz 2 worlds/tiles-42
     cargo run --release --bin local -- worlds/world-42.npz 512 1920 256 16 2 gpu patch.npz
 
-`bake` carves the whole world, one chunk of 84 km after the other, at 82 m (depth 1),
-41 m (2) or 20 m (3), and tells how far the chunks differ where they meet. `local` carves
-one region, also down to 10 m. Neither sees more than its region and the margin.
+`bake` carves a whole world at 82 m (depth 1), 41 m (2) or 20 m (3, not tried on a whole
+world), and writes it into a store. `local` carves one region, also down to 10 m, to try
+things.
 
 - `State::erode` in `local.rs` and `erode.wgsl` do the same steps. Change both: a test
   compares them. The card is about 20 times faster. It does not give the same bytes.
-- Measured on an RTX 3060 Laptop: the whole world in 42 s at 82 m, 203 s at 41 m. A
-  chunk takes 0.2 GB of the card at 82 m, 0.75 at 41 m, 2.4 at 20 m.
-- At 82 m, a margin of 16 cells of the atlas leaves 1% of the border cells more than 1 m
-  apart, one of 8 cells more than 5 m. At 41 m, 16 cells leave 1% more than 3 m apart.
-- The simulation itself stays on the processor: no function takes more than a tenth of
-  its time, and rivers and lakes need the whole map in order.
+- At 82 m the chunks meet every 4 rounds and see as far as anything can travel in
+  between (`REACH`). So there are no borders: a wider view gives the same bytes. A step that
+  reads further must raise `REACH`.
+- Between two meetings, soil, water and load wait on 16 bits. The load of a large river is
+  too much for them as it is (`HEAVY`): it became infinite, and rivers stopped laying
+  anything down without a word.
+- Finer cells are carved chunk by chunk with a margin of 16 cells of the atlas. The join
+  winds through the cells where both chunks agree: at 41 m its highest step is 1.3 m, where
+  a straight join has 39 m.
+- Measured for world 42 on an RTX 3060 Laptop: 114 s at 82 m, 158 s more at 41 m, 3.3 GB of
+  memory. More than half of the first part is moving data to the card and back.
+- The simulation itself stays on the processor: no function takes more than a tenth of its
+  time, and rivers and lakes need the whole map in order.
+
+The store is a quadtree of tiles of 64 by 64 cells, levels 12 to 17 (fjall, keyspace
+`heights`, key: level, then east and north mixed bit by bit). A cell is the mean of the four
+under it, so the levels cannot disagree. A tile only holds what its parent does not tell, and
+needs it to be read: 26 us with the parent at hand. Tiles that would add under 20 cm are left
+out with those under them. World 42 takes 223 MB down to 41 m, 102 MB down to 82 m. Levels are
+in steps of 1/16 m, the finest one within 22 cm. Water levels must never be averaged this way.
 
 ## Natural wonders
 

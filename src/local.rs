@@ -16,6 +16,7 @@ use crate::rock::KINDS;
 use crate::world::YEAR;
 use rayon::prelude::*;
 use std::io;
+use std::ops::Range;
 use std::path::Path;
 use std::time::Instant;
 
@@ -91,7 +92,7 @@ impl Frame {
         )
     }
 
-    fn each<T: Send>(&self, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
+    pub(crate) fn each<T: Send>(&self, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
         let row = |i: usize| i * self.n..(i + 1) * self.n;
         (0..self.n * self.n)
             .into_par_iter()
@@ -181,6 +182,11 @@ impl Land {
         }
     }
 
+    /// Heights of `count` cells of the atlas in a row.
+    pub fn heights(&self, first: usize, count: usize) -> &[f32] {
+        &self.z[first..][..count]
+    }
+
     /// Whether a region holds no land, margin included.
     pub fn is_sea(&self, (east, north): (usize, usize), side: usize, margin: usize) -> bool {
         let range =
@@ -249,6 +255,27 @@ impl Land {
     }
 }
 
+/// Spread the height that blocks lost far enough to leave no trace of them or of single
+/// cliffs.
+pub(crate) fn spread(blocks: &Grid, mut lost: Vec<f64>) -> Vec<f64> {
+    for _ in 0..3 {
+        for up in [false, true] {
+            lost = blocks.each(|i, j| {
+                let (k, all, step) = if up {
+                    (i, blocks.rows, blocks.cols)
+                } else {
+                    (j, blocks.cols, 1)
+                };
+                let c = i * blocks.cols + j;
+                let low = if k == 0 { c } else { c - step };
+                let high = if k == all - 1 { c } else { c + step };
+                0.25 * lost[low] + 0.5 * lost[c] + 0.25 * lost[high]
+            });
+        }
+    }
+    lost
+}
+
 /// What does not change while one grid erodes.
 pub(crate) struct Setting {
     /// Lakes and sea, and the rim: they take what arrives, and stay as they are.
@@ -260,13 +287,12 @@ pub(crate) struct Setting {
     pub bed: Vec<f32>,
     /// Water that each cell adds.
     pub rain: Vec<f32>,
-    /// Part of the work of the water that wears the rock.
-    pub ease: Vec<f32>,
+    /// Kind of rock, which tells how easily it wears.
+    pub rock: Vec<u8>,
 }
 
 impl Setting {
     fn new(land: &Land, frame: &Frame, last: bool, z: &mut [f32]) -> Self {
-        let n = frame.n;
         // Shores follow the ground, on an uneven line between the cells.
         let shore = frame.each(|c| {
             let (x, y) = frame.place(c);
@@ -298,34 +324,55 @@ impl Setting {
         {
             *z = z.min(*bed);
         }
-        let edge = |c: usize| {
-            let (i, j) = (c / n, c % n);
-            i == 0 || j == 0 || i == n - 1 || j == n - 1
-        };
-        let ground = frame.each(|c| {
+        // The limits of the rocks do not follow the cells either.
+        let rock = frame.each(|c| {
             let (x, y) = frame.place(c);
-            let at = (x / land.wide.h, y / land.wide.h);
-            let [runoff] = land.wide.between(|k| [land.runoff[k]], at);
-            // The limits of the rocks do not follow the cells either.
             let [u, v] = [0, 1].map(|k| 110.0 * land.bends[k].at(y, x));
-            let rock = &KINDS[land.rock[land.cell(x + u, y + v)] as usize];
-            (
-                (runoff * frame.h * frame.h / YEAR) as f32,
-                1.0 - 0.8 * rock.strength as f32,
-            )
+            land.rock[land.cell(x + u, y + v)]
         });
         Setting {
-            fixed: (0..n * n).map(|c| wet[c] || edge(c)).collect(),
-            rain: ground.iter().map(|v| v.0).collect(),
-            ease: ground.iter().map(|v| v.1).collect(),
+            fixed: wet.clone(),
+            rain: frame.each(|c| {
+                let (x, y) = frame.place(c);
+                (land.runoff_at(x, y) * frame.h * frame.h / YEAR) as f32
+            }),
+            rock,
             wet,
             river,
             bed,
         }
     }
+
+    /// Hold the rim of a region of `n` by `n` cells as it is.
+    pub(crate) fn close(&mut self, n: usize) {
+        for k in 0..n {
+            for c in [k, k * n, k * n + n - 1, (n - 1) * n + k] {
+                self.fixed[c] = true;
+            }
+        }
+    }
+}
+
+/// Part of the work of the water that wears a rock.
+pub(crate) fn ease(rock: u8) -> f32 {
+    1.0 - 0.8 * KINDS[rock as usize].strength as f32
 }
 
 impl Land {
+    /// Water that a cell adds in m3/s, `times` cells to one of the atlas. One value for
+    /// each cell of the atlas.
+    pub(crate) fn rain(&self, times: usize) -> Vec<f32> {
+        let h = self.grid.h / times as f64;
+        self.grid
+            .each(|i, j| (self.runoff_at(self.grid.x(j), self.grid.y(i)) * h * h / YEAR) as f32)
+    }
+
+    /// Water that runs off, in metres a year.
+    fn runoff_at(&self, x: f64, y: f64) -> f64 {
+        let at = (x / self.wide.h, y / self.wide.h);
+        self.wide.between(|k| [self.runoff[k]], at)[0]
+    }
+
     /// Flow and bed of the rivers of the atlas. Their curves only depend on the
     /// cells around, so that all patches draw the same.
     fn rivers(&self, frame: &Frame, last: bool) -> (Vec<f32>, Vec<f32>) {
@@ -394,6 +441,31 @@ impl Land {
         (flow, bed)
     }
 
+    /// The ground of the atlas on the cells of the first grid.
+    pub(crate) fn begin(&self, frame: &Frame) -> State {
+        let ground = frame.each(|c| {
+            let (x, y) = frame.place(c);
+            self.height(x, y) as f32
+        });
+        State {
+            full: ground.iter().map(|z| z + FILL).collect(),
+            z: ground,
+            soil: frame.each(|c| {
+                let (x, y) = frame.place(c);
+                self.between(x, y, |k| [self.soil[k] as f64])[0] as f32
+            }),
+            water: Vec::new(),
+            load: vec![0.0; frame.n * frame.n],
+        }
+    }
+
+    /// Give the ground the small relief, the shores and the rivers of one grid. Each
+    /// cell only depends on its place, not on the region.
+    pub(crate) fn prepare(&self, frame: &Frame, level: usize, state: &mut State) -> Setting {
+        self.roughen(frame, level, &mut state.z);
+        Setting::new(self, frame, LEVELS[level].0 == 32, &mut state.z)
+    }
+
     /// Carve `side` by `side` cells of the atlas from the cell (east, north), on the
     /// first `depth` grids of `LEVELS`, on the graphics card if there is one. `margin`
     /// more cells are carved all around, and kept in the result.
@@ -407,36 +479,40 @@ impl Land {
     ) -> Patch {
         let cells = side + 2 * margin;
         let corner = [east, north].map(|k| (k as f64 - margin as f64) * self.grid.h);
-        let levels = &LEVELS[..depth];
-        let mut spent = 0.0;
         let frame = |times: usize| Frame {
             corner,
             n: cells * times,
             h: self.grid.h / times as f64,
         };
-        let first = frame(LEVELS[0].0);
-        let ground = first.each(|c| {
-            let (x, y) = first.place(c);
-            self.height(x, y) as f32
-        });
-        let mut state = State {
-            full: ground.iter().map(|z| z + FILL).collect(),
-            z: ground,
-            soil: first.each(|c| {
-                let (x, y) = first.place(c);
-                self.between(x, y, |k| [self.soil[k] as f64])[0] as f32
-            }),
-            water: Vec::new(),
-            load: vec![0.0; first.n * first.n],
+        let state = self.begin(&frame(LEVELS[0].0));
+        self.deepen(state, corner, cells, 0..depth, gpu)
+    }
+
+    /// Carve `cells` by `cells` cells of the atlas on the grids `levels`. `state` is the
+    /// ground on the first of them, or on the one before when it is not the very first.
+    pub(crate) fn deepen(
+        &self,
+        mut state: State,
+        corner: [f64; 2],
+        cells: usize,
+        levels: Range<usize>,
+        gpu: Option<&Gpu>,
+    ) -> Patch {
+        let frame = |times: usize| Frame {
+            corner,
+            n: cells * times,
+            h: self.grid.h / times as f64,
         };
-        let mut wet = Vec::new();
-        for (level, &(times, rounds)) in levels.iter().enumerate() {
+        let last = levels.end - 1;
+        let (mut wet, mut spent) = (Vec::new(), 0.0);
+        for level in levels {
+            let (times, rounds) = LEVELS[level];
             let frame = frame(times);
             if level > 0 {
                 state = state.finer(&frame);
             }
-            self.roughen(&frame, level, &mut state.z);
-            let set = Setting::new(self, &frame, times == 32, &mut state.z);
+            let mut set = self.prepare(&frame, level, &mut state);
+            set.close(frame.n);
             let before = state.z.clone();
             let start = Instant::now();
             match gpu {
@@ -444,11 +520,11 @@ impl Land {
                 None => state.erode(&frame, &set, rounds),
             }
             spent += start.elapsed().as_secs_f64();
-            if level + 1 < levels.len() {
+            if level < last {
                 self.lift(&frame, times, &set, &before, &mut state.z);
             }
             wet = set.wet;
-            if level == levels.len() - 1 {
+            if level == last {
                 for (water, river) in state.water.iter_mut().zip(&set.river) {
                     *water = water.max(*river);
                 }
@@ -456,7 +532,7 @@ impl Land {
         }
         Patch {
             erosion: spent,
-            frame: frame(levels[levels.len() - 1].0),
+            frame: frame(LEVELS[last].0),
             z: state.z,
             soil: state.soil,
             wet,
@@ -474,18 +550,8 @@ impl Land {
             h: self.grid.h,
             pad: 0,
         };
-        let mut lost = blocks.average(times, |c| (before[c] - z[c]) as f64);
-        // Spread it far enough to leave no trace of the blocks or of single cliffs.
-        for _ in 0..3 {
-            for step in [1, side] {
-                lost = blocks.each(|i, j| {
-                    let (k, c) = (if step == 1 { j } else { i }, i * side + j);
-                    let low = if k == 0 { c } else { c - step };
-                    let high = if k == side - 1 { c } else { c + step };
-                    0.25 * lost[low] + 0.5 * lost[c] + 0.25 * lost[high]
-                });
-            }
-        }
+        let lost = blocks.average(times, |c| (before[c] - z[c]) as f64);
+        let lost = spread(&blocks, lost);
         let lift = frame.each(|c| {
             let at = |k: usize| (k as f64 + 0.5) / times as f64;
             blocks.between(|k| [lost[k]], (at(c % frame.n), at(c / frame.n)))[0] as f32
@@ -699,7 +765,7 @@ impl State {
                     let work = work(c);
                     let most = (0.18 * h * slope[c]).min(0.065 * h * power[c]);
                     let lifted = soil[c].min((2.0 * work).max(most));
-                    out[j] = lifted + (work - 0.5 * lifted).max(0.0) * set.ease[c];
+                    out[j] = lifted + (work - 0.5 * lifted).max(0.0) * ease(set.rock[c]);
                 }
             });
             let taken = |soil: &mut Vec<f32>, z: &mut Vec<f32>, load: &[f32]| {
@@ -809,5 +875,64 @@ impl State {
             }
             std::mem::swap(&mut self.load, &mut load);
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::rock::LIMESTONE;
+
+    /// A made-up atlas: hilly land with a river, and sea around.
+    pub fn land(rows: usize, cols: usize) -> Land {
+        let grid = Grid {
+            rows,
+            cols,
+            h: 327.68,
+            pad: 0,
+        };
+        let hills = Noise::new(9, 1, 6000.0);
+        let mut z: Vec<f32> = (0..rows * cols)
+            .map(|c| {
+                let (x, y) = grid.place(c);
+                let edge = x
+                    .min(y)
+                    .min(cols as f64 * grid.h - x)
+                    .min(rows as f64 * grid.h - y);
+                let rise = (edge / 6000.0 - 1.0).clamp(-0.1, 1.0);
+                (rise * (500.0 + 300.0 * hills.at(x, y))) as f32
+            })
+            .collect();
+        // It crosses the land from east to west, and falls all along.
+        let mut flow = vec![0.0; z.len()];
+        for j in 0..cols {
+            let c = rows / 2 * cols + j;
+            if z[c] > 0.0 {
+                (z[c], flow[c]) = (z[c].min(1.0 + 0.3 * j as f32), 20.0);
+            }
+        }
+        let sea = z.iter().map(|z| *z <= 0.0).collect();
+        let wide = Grid {
+            rows: rows / 4,
+            cols: cols / 4,
+            h: 4.0 * grid.h,
+            pad: 0,
+        };
+        let (water, soil) = (vec![0.0; z.len()], vec![1.0; z.len()]);
+        let rock = vec![LIMESTONE; z.len()];
+        let runoff = vec![0.5; wide.cells()];
+        Land::new(3, grid, (z, water, flow, soil), (sea, rock), (wide, runoff))
+    }
+
+    #[test]
+    fn carving_cuts_valleys_and_leaves_the_sea() {
+        let patch = land(64, 64).carve((16, 16), 24, 4, 1, None);
+        assert!(patch.z.iter().chain(&patch.soil).all(|v| v.is_finite()));
+        assert!(patch.soil.iter().chain(&patch.flow).all(|v| *v >= 0.0));
+        // Streams gather the water of many cells.
+        let most = patch.flow.iter().copied().fold(0.0, f32::max);
+        assert!(most >= 20.0);
+        let land = land(64, 64);
+        assert!(land.is_sea((0, 0), 4, 2) && !land.is_sea((0, 0), 30, 4));
     }
 }

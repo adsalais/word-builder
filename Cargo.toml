@@ -6,6 +6,8 @@ default-run = "world-builder"
 
 [dependencies]
 bytemuck = { version = "1", features = ["derive"] }
+fjall = "3"
+half = "2"
 png = "0.18.1"
 pollster = "0.4"
 rayon = "1.12.0"
