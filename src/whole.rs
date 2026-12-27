@@ -5,7 +5,7 @@
 
 use crate::gpu::Gpu;
 use crate::grid::Grid;
-use crate::local::{CARRIED, Frame, HOPS, LEVELS, Land, Setting, State, spread};
+use crate::local::{CARRIED, Frame, HOPS, LEVELS, Land, Patch, Setting, State, spread};
 use half::f16;
 use rayon::prelude::*;
 use std::collections::VecDeque;
@@ -66,6 +66,10 @@ impl<'a> Whole<'a> {
             halo <= WIDE / 4,
             "a skipped chunk is all sea as far as others see"
         );
+        assert!(
+            gpu.fits((WIDE + 2 * halo).pow(2)),
+            "this takes 150 MB of the graphics card"
+        );
         let mut blocks = vec![0.0; land.grid.cells()];
         let mut whole = Whole {
             land,
@@ -108,6 +112,11 @@ impl<'a> Whole<'a> {
         }
         whole.weigh(&mut blocks, 1.0);
         let n = WIDE + 2 * halo;
+        let view = |k: usize| View {
+            east: (k % cols * WIDE) as isize - halo as isize,
+            north: (k / cols * WIDE) as isize - halo as isize,
+            n,
+        };
         let mut left = LEVELS[0].1;
         while left > 0 {
             let rounds = left.min(together);
@@ -116,8 +125,8 @@ impl<'a> Whole<'a> {
             let mut waiting = VecDeque::new();
             for k in 0..cols * rows {
                 if whole.pieces[k].is_some() {
-                    let mut state = whole.gather(k, halo);
-                    let mut set = whole.setting(k, halo);
+                    let mut state = whole.gather(view(k));
+                    let mut set = whole.setting(view(k));
                     set.close(n);
                     gpu.erode(
                         &mut state,
@@ -188,131 +197,135 @@ impl<'a> Whole<'a> {
         }
     }
 
-    /// Values of a chunk with `halo` cells around it, `other` where nothing is carved.
+    /// Values of `n` by `n` cells, `other` where nothing is carved.
     fn read<T: Copy + Send + Sync>(
         &self,
-        k: usize,
-        halo: usize,
+        view: View,
         other: T,
         pick: impl for<'b> Fn(&'b Piece) -> &'b [T] + Sync,
     ) -> Vec<T> {
-        let n = WIDE + 2 * halo;
+        let View { east, north, n } = view;
         let mut out = vec![other; n * n];
         out.par_chunks_mut(n).enumerate().for_each(|(i, row)| {
-            // Cells from the corner of the chunk south-west of this one.
-            let i = i + WIDE - halo;
-            let north = (k / self.cols + i / WIDE).checked_sub(1);
-            let Some(north) = north.filter(|&v| v < self.rows) else {
-                return;
-            };
-            for side in 0..3 {
-                let east = (k % self.cols + side).checked_sub(1);
-                let Some(east) = east.filter(|&v| v < self.cols) else {
-                    continue;
-                };
-                let Some(piece) = &self.pieces[north * self.cols + east] else {
-                    continue;
-                };
-                let from = &pick(piece)[i % WIDE * WIDE..][..WIDE];
-                match side {
-                    0 => row[..halo].copy_from_slice(&from[WIDE - halo..]),
-                    1 => row[halo..halo + WIDE].copy_from_slice(from),
-                    _ => row[halo + WIDE..].copy_from_slice(&from[..halo]),
+            let north = north + i as isize;
+            // One stretch for each chunk that the row crosses.
+            let mut j = 0;
+            while j < n {
+                let at = east + j as isize;
+                let from = at.rem_euclid(WIDE as isize) as usize;
+                let count = (WIDE - from).min(n - j);
+                if let Some(piece) = self.piece(at, north) {
+                    let first = north as usize % WIDE * WIDE + from;
+                    row[j..j + count].copy_from_slice(&pick(piece)[first..][..count]);
                 }
+                j += count;
             }
         });
         out
     }
 
-    /// Flow and bed of the rivers in a chunk with `halo` cells around it.
-    fn rivers(&self, k: usize, halo: usize) -> [Vec<f32>; 2] {
-        let n = WIDE + 2 * halo;
+    /// The chunk around a cell of the first grid.
+    fn piece(&self, east: isize, north: isize) -> Option<&Piece> {
+        let index =
+            |v: isize, n: usize| usize::try_from(v).ok().map(|v| v / WIDE).filter(|v| *v < n);
+        let (east, north) = (index(east, self.cols)?, index(north, self.rows)?);
+        self.pieces[north * self.cols + east].as_ref()
+    }
+
+    /// Flow and bed of the rivers.
+    fn rivers(&self, View { east, north, n }: View) -> [Vec<f32>; 2] {
         let (mut river, mut bed) = (vec![0.0; n * n], vec![f32::INFINITY; n * n]);
-        for (i, j) in (0..3).flat_map(|i| (0..3).map(move |j| (i, j))) {
-            let (north, east) = (k / self.cols + i, k % self.cols + j);
-            if !(1..=self.rows).contains(&north) || !(1..=self.cols).contains(&east) {
+        for (k, piece) in self.pieces.iter().enumerate() {
+            let Some(piece) = piece else { continue };
+            // From the corner of the view to that of the chunk.
+            let x = (k % self.cols * WIDE) as isize - east;
+            let y = (k / self.cols * WIDE) as isize - north;
+            let seen = |v: isize| v < n as isize && v + WIDE as isize > 0;
+            if !seen(x) || !seen(y) {
                 continue;
             }
-            let Some(piece) = &self.pieces[(north - 1) * self.cols + east - 1] else {
-                continue;
-            };
             for &(c, flow, level) in &piece.rivers {
-                let (y, x) = (c as usize / WIDE, c as usize % WIDE);
-                let (y, x) = (y + i * WIDE + halo, x + j * WIDE + halo);
-                let inside = WIDE..WIDE + n;
-                if inside.contains(&y) && inside.contains(&x) {
-                    let c = (y - WIDE) * n + x - WIDE;
-                    (river[c], bed[c]) = (flow, level);
+                let (i, j) = (c as usize / WIDE, c as usize % WIDE);
+                let inside = |v: isize| usize::try_from(v).ok().filter(|v| *v < n);
+                if let (Some(i), Some(j)) = (inside(y + i as isize), inside(x + j as isize)) {
+                    (river[i * n + j], bed[i * n + j]) = (flow, level);
                 }
             }
         }
         [river, bed]
     }
 
-    fn gather(&self, k: usize, halo: usize) -> State {
-        let full = self.read(k, halo, 0, |p| &p.full);
+    fn gather(&self, view: View) -> State {
+        let full = self.read(view, 0, |p| &p.full);
         State {
-            z: self.read(k, halo, -10.0, |p| &p.z),
-            soil: thick(self.read(k, halo, f16::ZERO, |p| &p.soil), 1.0),
-            water: thick(self.read(k, halo, f16::ZERO, |p| &p.water), 1.0),
+            z: self.read(view, -10.0, |p| &p.z),
+            soil: thick(self.read(view, f16::ZERO, |p| &p.soil), 1.0),
+            water: thick(self.read(view, f16::ZERO, |p| &p.water), 1.0),
             full: full.iter().map(|&v| v as f32 * STEP + LOW).collect(),
-            load: thick(self.read(k, halo, f16::ZERO, |p| &p.load), HEAVY),
+            load: thick(self.read(view, f16::ZERO, |p| &p.load), HEAVY),
         }
     }
 
-    fn setting(&self, k: usize, halo: usize) -> Setting {
-        let [river, bed] = self.rivers(k, halo);
-        let n = WIDE + 2 * halo;
+    fn setting(&self, view: View) -> Setting {
+        let [river, bed] = self.rivers(view);
+        let n = view.n;
         let mut rain = vec![0.0; n * n];
+        let grid = &self.land.grid;
+        let at = |from: isize, k: usize, all: usize| {
+            let k = usize::try_from(from + k as isize).ok()? / TIMES;
+            (k < all).then_some(k)
+        };
         rain.par_chunks_mut(n).enumerate().for_each(|(i, row)| {
-            let at = |k: usize, chunk: usize, all: usize| {
-                let k = (k + chunk * WIDE).checked_sub(halo)? / TIMES;
-                (k < all).then_some(k)
-            };
-            let grid = &self.land.grid;
-            if let Some(i) = at(i, k / self.cols, grid.rows) {
+            if let Some(i) = at(view.north, i, grid.rows) {
                 for (j, v) in row.iter_mut().enumerate() {
-                    *v = at(j, k % self.cols, grid.cols)
-                        .map_or(0.0, |j| self.rain[i * grid.cols + j]);
+                    *v = at(view.east, j, grid.cols).map_or(0.0, |j| self.rain[i * grid.cols + j]);
                 }
             }
         });
         Setting {
-            fixed: self.read(k, halo, true, |p| &p.wet),
+            fixed: self.read(view, true, |p| &p.wet),
             wet: Vec::new(),
             river,
             bed,
             rain,
-            rock: self.read(k, halo, 0, |p| &p.rock),
+            rock: self.read(view, 0, |p| &p.rock),
         }
     }
 
-    /// Chunks that hold land.
-    pub fn chunks(&self) -> impl Iterator<Item = (usize, usize)> {
-        let all = self.pieces.iter().enumerate();
-        all.filter_map(|(k, p)| p.as_ref().map(|_| (k % self.cols, k / self.cols)))
-    }
-
-    /// Forget the chunks that those after (east, north) do not see.
-    pub fn forget(&mut self, (east, north): (usize, usize)) {
-        let last = (north * self.cols + east).saturating_sub(self.cols + 1);
+    /// Forget the chunks that lie south of a row of cells of the atlas.
+    pub fn forget(&mut self, row: usize) {
+        let last = row / SIDE * self.cols;
         self.pieces[..last].iter_mut().for_each(|p| *p = None);
     }
 
-    /// Carve a chunk down to the grid `depth`, with `margin` cells of the atlas around.
+    /// Carve `side` by `side` cells of the atlas from the cell (east, north) down to the
+    /// grid `depth`, with `margin` cells around.
     pub fn deepen(
         &self,
         (east, north): (usize, usize),
+        side: usize,
         margin: usize,
         depth: usize,
         gpu: &Gpu,
-    ) -> crate::local::Patch {
-        let state = self.gather(north * self.cols + east, margin * TIMES);
-        let corner = [east, north].map(|k| (k * SIDE) as f64 - margin as f64);
-        let corner = corner.map(|v| v * self.land.grid.h);
-        let cells = SIDE + 2 * margin;
+    ) -> Patch {
+        let from = |k: usize| k as isize - margin as isize;
+        let cells = side + 2 * margin;
+        let state = self.gather(View {
+            east: from(east) * TIMES as isize,
+            north: from(north) * TIMES as isize,
+            n: cells * TIMES,
+        });
+        let corner = [east, north].map(|k| from(k) as f64 * self.land.grid.h);
         self.land.deepen(state, corner, cells, 1..depth, Some(gpu))
     }
+}
+
+/// `n` by `n` cells of the first grid, from a corner that may lie outside the map.
+#[derive(Clone, Copy)]
+struct View {
+    east: isize,
+    north: isize,
+    n: usize,
 }
 
 /// A region without the `halo` cells around it.
@@ -346,7 +359,7 @@ mod tests {
         let land = crate::local::tests::land(SIDE, 2 * SIDE);
         let halo = REACH * 4 + 1;
         let [near, far] = [halo, halo + 60].map(|halo| Whole::with(&land, &gpu, 4, halo));
-        assert_eq!(near.chunks().count(), 2);
+        assert_eq!(near.pieces.iter().flatten().count(), 2);
         for (a, b) in near
             .pieces
             .iter()

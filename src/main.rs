@@ -68,20 +68,9 @@ fn keep_memory() {
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 fn keep_memory() {}
 
-/// More threads than this wait for the memory, and only heat the machine.
-/// `RAYON_NUM_THREADS` asks for another number.
-fn limit_threads() {
-    const MOST: usize = 8;
-    let free = std::thread::available_parallelism().map_or(1, |n| n.get());
-    if std::env::var_os("RAYON_NUM_THREADS").is_none() {
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(free.min(MOST));
-        pool.build_global().expect("no thread runs yet");
-    }
-}
-
 fn main() {
     keep_memory();
-    limit_threads();
+    world_builder::limit_threads();
     let Some(Args {
         settings,
         epochs,

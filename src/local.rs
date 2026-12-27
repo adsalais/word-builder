@@ -35,7 +35,7 @@ pub(crate) const SETTLE: f32 = 1.0;
 /// How far the load may settle above the ground of the atlas, in metres.
 const FILL: f32 = 2.0;
 /// Least flow of a river that the atlas owns.
-const RIVER: f32 = 0.05;
+pub(crate) const RIVER: f32 = 0.05;
 /// Around a cell, as (row, column). `7 - k` is the opposite of `k`.
 const AROUND: [(isize, isize); 8] = crate::grid::AROUND;
 
@@ -44,11 +44,11 @@ pub struct Land {
     pub grid: Grid,
     /// Ground, and surface of the water where there is some.
     z: Vec<f32>,
-    top: Vec<f32>,
+    pub(crate) top: Vec<f32>,
     /// Lakes and sea.
-    wet: Vec<bool>,
+    pub(crate) wet: Vec<bool>,
     sea: Vec<bool>,
-    flow: Vec<f32>,
+    pub(crate) flow: Vec<f32>,
     soil: Vec<f32>,
     rock: Vec<u8>,
     /// Water that runs off, in metres a year, on cells of `wide`.
@@ -56,7 +56,7 @@ pub struct Land {
     wide: Grid,
     /// Small relief, as (width, field).
     hills: Vec<(f64, Noise)>,
-    bends: [Noise; 2],
+    pub(crate) bends: [Noise; 2],
     shore: Noise,
 }
 
@@ -182,9 +182,9 @@ impl Land {
         }
     }
 
-    /// Heights of `count` cells of the atlas in a row.
-    pub fn heights(&self, first: usize, count: usize) -> &[f32] {
-        &self.z[first..][..count]
+    /// Ground of one cell of the atlas, and the soil on it.
+    pub fn ground(&self, c: usize) -> (f32, f32) {
+        (self.z[c], self.soil[c])
     }
 
     /// Whether a region holds no land, margin included.
@@ -202,7 +202,7 @@ impl Land {
     }
 
     /// Next cell on the way of a river.
-    fn next(&self, c: usize) -> Option<usize> {
+    pub(crate) fn next(&self, c: usize) -> Option<usize> {
         let mut best = (f32::INFINITY, None);
         for (k, n) in self.grid.sides(c) {
             let slope = (self.top[n] - self.top[c]) / self.grid.reach(k) as f32;
@@ -293,19 +293,7 @@ pub(crate) struct Setting {
 
 impl Setting {
     fn new(land: &Land, frame: &Frame, last: bool, z: &mut [f32]) -> Self {
-        // Shores follow the ground, on an uneven line between the cells.
-        let shore = frame.each(|c| {
-            let (x, y) = frame.place(c);
-            let [part, level] = land.between(x, y, |k| {
-                let wet = land.wet[k] as u8 as f64;
-                [wet, wet * land.top[k] as f64]
-            });
-            if part == 0.0 {
-                return (false, f32::NEG_INFINITY);
-            }
-            let line = part + 0.3 * (1.0 - part) * part.min(0.5) * 4.0 * land.shore.at(x, y);
-            (line >= 0.5, (level / part) as f32)
-        });
+        let shore = land.shores(frame);
         for (z, (wet, level)) in z.iter_mut().zip(&shore) {
             *z = if *wet {
                 z.min(level - 0.5)
@@ -359,6 +347,47 @@ pub(crate) fn ease(rock: u8) -> f32 {
 }
 
 impl Land {
+    /// Whether each cell lies in a lake or the sea, and the surface of the water in or
+    /// near it. Shores follow the ground, on an uneven line between the cells.
+    fn shores(&self, frame: &Frame) -> Vec<(bool, f32)> {
+        frame.each(|c| {
+            let (x, y) = frame.place(c);
+            let [part, level] = self.between(x, y, |k| {
+                let wet = self.wet[k] as u8 as f64;
+                [wet, wet * self.top[k] as f64]
+            });
+            if part == 0.0 {
+                return (false, f32::NEG_INFINITY);
+            }
+            let line = part + 0.3 * (1.0 - part) * part.min(0.5) * 4.0 * self.shore.at(x, y);
+            (line >= 0.5, (level / part) as f32)
+        })
+    }
+
+    /// Surface of the lakes and the sea, `times` cells to one of the atlas. None on land.
+    pub fn waters(
+        &self,
+        (east, north): (usize, usize),
+        side: usize,
+        times: usize,
+    ) -> Vec<Option<f32>> {
+        let frame = Frame {
+            corner: [east, north].map(|k| k as f64 * self.grid.h),
+            n: side * times,
+            h: self.grid.h / times as f64,
+        };
+        let shores = self.shores(&frame);
+        shores
+            .into_iter()
+            .map(|(wet, level)| wet.then_some(level))
+            .collect()
+    }
+
+    /// The same for one cell of the atlas.
+    pub fn water(&self, c: usize) -> Option<f32> {
+        self.wet[c].then_some(self.top[c])
+    }
+
     /// Water that a cell adds in m3/s, `times` cells to one of the atlas. One value for
     /// each cell of the atlas.
     pub(crate) fn rain(&self, times: usize) -> Vec<f32> {
@@ -388,24 +417,16 @@ impl Land {
         let cells =
             range(frame.corner[1], grid.rows).flat_map(|i| columns.clone().map(move |j| (i, j)));
         let river = |c: usize| !self.wet[c] && self.flow[c] >= RIVER;
-        let middle = |a: (f64, f64), b: (f64, f64)| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
         for b in cells.map(|(i, j)| i * grid.cols + j).filter(|&c| river(c)) {
             let d = self.next(b).unwrap_or(b);
-            // Curves join the middles of the steps, and lean on the cells between.
-            let from = grid.sides(b).map(|v| v.1);
-            let from = from.filter(|&a| (river(a) || self.wet[a]) && self.next(a) == Some(b));
-            let mut from: Vec<_> = from.collect();
+            let mut from: Vec<_> = self.feeders(b).collect();
             if from.is_empty() {
                 from.push(b);
             }
             for a in from {
-                let (pa, pb, pd) = (grid.place(a), grid.place(b), grid.place(d));
-                let (start, end) = (middle(pa, pb), middle(pb, pd));
-                let mean = |a: usize, b: usize| (self.top[a] + self.top[b]) / 2.0;
-                let (high, low) = (mean(a, b), mean(b, d).min(mean(a, b)));
-                let q = self.flow[b];
-                let length = (start.0 - end.0).hypot(start.1 - end.1);
-                let slope = ((high - low) as f64 / length.max(1.0)).clamp(1e-4, 0.5);
+                let curve = self.curve(a, b, d);
+                let (high, low, q) = (curve.high, curve.low, curve.flow);
+                let slope = ((high - low) as f64 / curve.length().max(1.0)).clamp(1e-4, 0.5);
                 let (depth, width) = section(q as f64, slope);
                 // Wide cells only hold the surface of the river.
                 let depth = if last { depth as f32 } else { 0.0 };
@@ -413,12 +434,8 @@ impl Land {
                 let steps = (2.0 * grid.h / frame.h) as usize;
                 for k in 0..=steps {
                     let t = k as f64 / steps as f64;
-                    let mix = |a: f64, b: f64, c: f64| {
-                        (1.0 - t) * (1.0 - t) * a + 2.0 * t * (1.0 - t) * b + t * t * c
-                    };
-                    let (x, y) = (mix(start.0, pb.0, end.0), mix(start.1, pb.1, end.1));
-                    let [u, v] = [0, 1].map(|k| 90.0 * self.bends[k].at(x, y));
-                    let (x, y) = (x + u - frame.corner[0], y + v - frame.corner[1]);
+                    let (x, y) = self.along(&curve, t);
+                    let (x, y) = (x - frame.corner[0], y - frame.corner[1]);
                     let level = high + (low - high) * t as f32 - depth;
                     let near = |v: f64| {
                         let low = ((v - reach) / frame.h - 0.5).ceil().max(0.0) as usize;

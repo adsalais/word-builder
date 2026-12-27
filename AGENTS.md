@@ -36,8 +36,8 @@ Diverse and surprising landscapes matter more than physical accuracy.
   `local.rs` carves finer cells into a region of a saved atlas, `gpu.rs` and
   `erode.wgsl` do the erosion itself on the graphics card.
   `whole.rs` carves the whole world at 82 m, in chunks that advance together.
-  `seams.rs` joins the chunks of the finer cells. `tiles.rs` keeps the heights of all
-  levels in a store.
+  `seams.rs` joins the chunks of the finer cells. `tiles.rs` keeps the layers of
+  all levels in a store, `courses.rs` the rivers as curves. `bits.rs` packs their numbers.
 - `worlds/`: atlases and pictures made by the Rust version, not in git.
 - `experiments/`: the Python prototype the Rust was ported from. It is kept but
   no longer updated: the Rust has moved on, and the same seed gives another
@@ -171,13 +171,13 @@ badlands, from 0 to 1.
 
 ## Finer relief on the graphics card
 
-A draft: the game does not read its tiles yet, and they only hold heights.
+A draft: the game does not read its tiles yet.
 
     cargo run --release --bin bake -- worlds/world-42.npz 2 worlds/tiles-42
     cargo run --release --bin local -- worlds/world-42.npz 512 1920 256 16 2 gpu patch.npz
 
 `bake` carves a whole world at 82 m (depth 1), 41 m (2) or 20 m (3, not tried on a whole
-world), and writes it into a store. `local` carves one region, also down to 10 m, to try
+world), and writes it into a store. A last number is the most megabytes to take of the card. `local` carves one region, also down to 10 m, to try
 things.
 
 - `State::erode` in `local.rs` and `erode.wgsl` do the same steps. Change both: a test
@@ -189,19 +189,36 @@ things.
   too much for them as it is (`HEAVY`): it became infinite, and rivers stopped laying
   anything down without a word.
 - Finer cells are carved chunk by chunk with a margin of 16 cells of the atlas. The join
-  winds through the cells where both chunks agree: at 41 m its highest step is 1.3 m, where
-  a straight join has 39 m.
-- Measured for world 42 on an RTX 3060 Laptop: 114 s at 82 m, 158 s more at 41 m, 3.3 GB of
+  winds through the cells where both chunks agree: at 41 m its highest step is 3.3 m, and
+  99.99% are under 0.4 m. A straight join has steps of 39 m.
+- These chunks are 42 km wide, or 21 km when the card has no room (`PARTS` in `bake.rs`, 21 km
+  not tried yet). The card needs about 150 MB down to 41 m. Chunks of 84 km take as long, and
+  only bring the highest step down to 1.3 m. Another size gives slightly other heights.
+- "Out of Memory" from wgpu may mean the limit of `ulimit -v`, not the card: what is sent
+  waits in the memory of the program. A bake to 41 m comes near 5.3 GB of the 6 with chunks
+  of 84 km, for 3.3 GB really used.
+- Measured for world 42 on an RTX 3060 Laptop: 112 s at 82 m, 174 s more at 41 m, 2.9 GB of
   memory. More than half of the first part is moving data to the card and back.
 - The simulation itself stays on the processor: no function takes more than a tenth of its
   time, and rivers and lakes need the whole map in order.
 
-The store is a quadtree of tiles of 64 by 64 cells, levels 12 to 17 (fjall, keyspace
-`heights`, key: level, then east and north mixed bit by bit). A cell is the mean of the four
-under it, so the levels cannot disagree. A tile only holds what its parent does not tell, and
-needs it to be read: 26 us with the parent at hand. Tiles that would add under 20 cm are left
-out with those under them. World 42 takes 223 MB down to 41 m, 102 MB down to 82 m. Levels are
-in steps of 1/16 m, the finest one within 22 cm. Water levels must never be averaged this way.
+The store is a quadtree of tiles of 64 by 64 cells, levels 12 to 17 (fjall, one keyspace for
+each layer, key: level, then east and north mixed bit by bit). A tile only holds what its
+parent does not tell, and needs it to be read: 85 us for all layers with the parents at hand.
+A tile that adds nearly nothing is left out with those under it.
+
+- `heights`, `soil` and `ice` are means: a cell is the mean of the four under it, so the
+  levels cannot disagree. Heights are in steps of 1/16 m, the finest level within 22 cm. Soil
+  is told finely where it is thin (`to_soil`).
+- `water` (surface of lakes and sea, `DRY` on land), `biomes` and `rocks` are sorts: a cell is
+  what most of the four under it are. Never average them.
+- Heights, soil and water go down to the finest level. Ice, biomes and rocks stop at 328 m, as
+  the atlas knows no more, and finer tiles repeat them: the game must fray their borders.
+- `rivers` holds curves, not cells: points with place, surface and flow, in tiles of level 15
+  (all rivers), 16 (from 1 m3/s) and 17 (from 10 m3/s).
+
+World 42 down to 41 m, in MB: heights 204, soil 81, rivers 4.9, rocks 1.9, water 0.9, biomes
+0.4, ice 0.3, so 294. On the disk it takes up to 64 MB more: fjall keeps its last journal.
 
 ## Natural wonders
 
