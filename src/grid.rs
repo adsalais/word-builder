@@ -8,8 +8,17 @@ use std::ops::Range;
 /// Cells kept around the map, always sea, cut from what is saved.
 pub const PAD: usize = 32;
 
-/// Spacing at which the processes were tuned, in metres.
+/// Side of the cells on which the processes were tuned, in metres.
 const TUNED: f64 = 2000.0;
+/// Level of the widest cells that show the climate and the crust as they were
+/// tuned. A finer grid leaves both to cells of this level.
+pub const WIDE: u32 = 18;
+
+/// Side in metres of a cell of `level`: 2^level cm, as in the game, so that each
+/// cell holds exactly four of the level below.
+pub fn side(level: u32) -> f64 {
+    (1u64 << level) as f64 / 100.0
+}
 
 /// The eight neighbours as (row, column), in the order fluxes are added.
 pub const AROUND: [(isize, isize); 8] = [
@@ -34,12 +43,12 @@ pub struct Grid {
 }
 
 impl Grid {
-    /// A map with its padding.
-    pub fn padded(east: usize, north: usize, h: usize) -> Self {
+    /// A map with its padding, in cells of `level`.
+    pub fn padded(east: usize, north: usize, level: u32) -> Self {
         Grid {
-            rows: north / h + 2 * PAD,
-            cols: east / h + 2 * PAD,
-            h: h as f64,
+            rows: north + 2 * PAD,
+            cols: east + 2 * PAD,
+            h: side(level),
             pad: PAD,
         }
     }
@@ -69,10 +78,30 @@ impl Grid {
         }
     }
 
-    /// Cells across one tuned cell. What moves a few cells per epoch needs as
-    /// many times more steps to go as far, and the square of it when it wanders.
+    /// Cells across one cell of the level `WIDE`.
     pub fn detail(&self) -> usize {
-        (TUNED / self.h).max(1.0) as usize
+        (side(WIDE) / self.h).max(1.0) as usize
+    }
+
+    /// Cells across one tuned cell, not a whole number, and never under 1.
+    pub fn fineness(&self) -> f64 {
+        (TUNED / self.h).max(1.0)
+    }
+
+    /// Steps that go as far as `count` steps did when they were tuned, for what
+    /// moves one cell at a time.
+    pub fn steps_along(&self, count: usize) -> usize {
+        (count as f64 * self.fineness()).round() as usize
+    }
+
+    /// The same for what wanders or spreads, and needs the square of it.
+    pub fn steps_around(&self, count: usize) -> usize {
+        (count as f64 * self.fineness().powi(2)).round() as usize
+    }
+
+    /// Cells across about `metres`: a power of two, so that wider cells fit.
+    pub fn across(&self, metres: f64) -> usize {
+        1 << (metres / self.h).log2().round().max(0.0) as u32
     }
 
     /// Fine cells inside one cell of `self`, where the fine grid is `times` finer.
@@ -347,19 +376,29 @@ mod tests {
         let fine = Grid {
             rows: 40,
             cols: 60,
-            h: 1000.0,
+            h: side(WIDE - 1),
             pad: 4,
         };
         let plane = fine.each(|i, j| 3.0 * fine.y(i) - 2.0 * fine.x(j));
         let coarse = fine.coarser(2);
         assert_eq!((fine.detail(), coarse.detail()), (2, 1));
-        assert_eq!(coarse.x(5), (fine.x(10) + fine.x(11)) / 2.0);
+        assert!((coarse.x(5) - (fine.x(10) + fine.x(11)) / 2.0).abs() < 1e-6);
         let back = fine.refine(2, &coarse.average(2, |c| plane[c]));
         for i in 1..39 {
             for j in 1..59 {
                 assert!((back[i * 60 + j] - plane[i * 60 + j]).abs() < 1e-6);
             }
         }
+    }
+
+    #[test]
+    fn steps_go_as_far_on_every_grid() {
+        let grid = |level| Grid::padded(64, 64, level);
+        assert_eq!((side(0), side(17)), (0.01, 1310.72));
+        assert_eq!((grid(18).steps_along(5), grid(18).steps_around(4)), (5, 4));
+        assert_eq!((grid(17).steps_along(4), grid(17).steps_around(4)), (6, 9));
+        let across = [250.0, 1000.0, 8000.0].map(|m| grid(15).across(m));
+        assert_eq!(across, [1, 4, 32]);
     }
 
     #[test]

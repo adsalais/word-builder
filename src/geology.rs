@@ -323,7 +323,7 @@ mod tests {
     fn every_world_holds_every_kind_of_country() {
         for seed in [7, 42] {
             let world = World::new(&Settings {
-                spacing: 8000,
+                cell: 19,
                 ..Settings::new(seed)
             });
             let land: Vec<usize> = world.grid.core().filter(|&c| world.z[c] > 0.0).collect();

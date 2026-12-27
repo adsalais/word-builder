@@ -116,11 +116,11 @@ impl Shelf<'_> {
         let weight = each(n, |c| wet[c] * (0.15 + 0.85 * (-depth[c] / 35.0).exp()));
         let total = grid.around(&weight);
         let mut settled = vec![0.0; n];
-        let wander = grid.detail().pow(2);
-        let steps = 5 * wander + 1;
+        let steps = grid.steps_around(5) + 1;
         // Part of the load that each step leaves behind.
         let trap = each(n, |c| {
-            (0.22 + 0.43 * (-depth[c] / 20.0).exp()) * (1.0 - 0.65 * self.waves[c]) / wander as f64
+            (0.22 + 0.43 * (-depth[c] / 20.0).exp()) * (1.0 - 0.65 * self.waves[c])
+                / grid.fineness().powi(2)
         });
         let mut leaving = vec![0.0; n];
         // Most of the map is too far from any sediment. Less than a millimetre

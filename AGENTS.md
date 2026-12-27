@@ -6,7 +6,7 @@ Diverse and surprising landscapes matter more than physical accuracy.
 ## Where things are
 
 - `src/`: the generator in Rust. `world.rs` runs the epochs, `relief.rs` then
-  carves the final relief at 250 m, `atlas.rs` lists what is saved.
+  carves the final relief at 328 m, `atlas.rs` lists what is saved.
   `lakes.rs` balances what each lake receives with what it loses.
   `tables.rs` places the tablelands and moves their cliffs back.
   `fjords.rs` raises highlands on cold coasts, then cuts the troughs of old
@@ -57,30 +57,35 @@ started at once filled it, and the system killed the session.
 - Measured for one Python world: 1.6 GB to create at 4 km, 1.3 GB and 8.5
   minutes for a whole run at 2 km. Measure a finer grid alone
   (`/usr/bin/time -v`) before relying on it.
-- Whole runs in Rust: 5.2 GB and 93 seconds with the relief at 250 m, 2.7 GB
-  and 50 seconds without it (`--fine 0`), 0.8 GB and 16 seconds without it at
-  2 km. Memory traffic is the limit, not arithmetic: 8 threads are as fast as
+- Whole runs in Rust: 3.1 GB and 55 seconds with the relief at 328 m. Memory traffic is the limit, not arithmetic: 8 threads are as fast as
   16, so `main.rs` starts no more. Fewer passes over the grid help more than
   faster formulas.
 - `main.rs` keeps freed memory for the next arrays, as asking the system for it
   again took a tenth of the time. Drop large arrays of the fine relief as soon as
-  they are no longer used: one of them takes 160 MB.
-- Try an idea on the coarsest grid that shows it (`--cells 128` or `256`).
+  they are no longer used: one of them takes 90 MB.
+- Try an idea on the coarsest grid that shows it (`--cell 18` or `19`).
 
 ## Building a world
 
     cargo run --release -- --seed 42 --out worlds/world-42.npz
 
-It simulates cells of 1 km, then carves a relief of 250 m. It writes the atlas
+It simulates cells of 1311 m, then carves a relief of 328 m. It writes the atlas
 and a picture (`.png`): the relief, the biomes and a legend of their colours,
-drawn from the 250 m map.
-`--spacing 2000` gives much the same world, faster. `--fine 0` leaves out the
-relief, `--fine 1000` tries it on wide cells.
+drawn from the 328 m map.
+`--cell 18` gives a world of the same kind, faster. `--fine 0` leaves out the
+relief, `--fine 17` tries it on wide cells.
+
+Cells have the sizes of the game: 2^level cm, so that each one holds exactly four
+of the level below, and nothing is ever resampled. The simulation is level 17
+(1310.72 m), the relief level 15 (327.68 m). The widest cells of the game are of
+level 14. The map is 9 by 15 chunks of 64 cells of level 17: 755 by 1258 km.
+`spacing` and `fine_spacing` in the atlas are in centimetres. Say "the wide map" and
+"the fine relief" rather than their sizes.
 
 The layers `fine_*` hold the relief: height, rock, sediment, lake depth, river
-flow, ice and biome. The others describe the same world at 1 km. Rivers have the
+flow, ice and biome. The others describe the same world on the wide map. Rivers have the
 same course in both, within one cell. Mesas and canyons only exist in the fine
-relief: at 1 km their province is a plain, up to 300 m lower than their tops.
+relief: on the wide map their province is a plain, up to 300 m lower than their tops.
 The layer `tablelands` lists the provinces: east, north and radius in metres,
 and style (0 buttes, 1 stepped canyons, 2 towers).
 
@@ -99,9 +104,10 @@ north, shorter where it is less steady. The layer `sand_seas` lists them: east,
 north, area in km2, wind (two numbers) and kind.
 
 The processes were tuned at 2 km. What moves by a number of cells or passes
-must scale with `Grid::detail`, or a finer grid weakens it.
+must take its count from `Grid::steps_along`, or `Grid::steps_around` when it spreads,
+or a finer grid weakens it. `Grid::across` gives the blocks of cells to average.
 
-Plants only act during the epochs, at 1 km: roots weaken small streams and hold
+Plants only act during the epochs, on the wide map: roots weaken small streams and hold
 the soil on steeper slopes, bare dry ground is cut into gullies. At a cover of one
 half they change nothing. The fine relief must not draw them. `plants` is their
 cover, from 0 to 1.
@@ -234,7 +240,7 @@ Profile the code when speed matters, rather than guess what is slow. Debug
 symbols go in a build of their own:
 
     CARGO_PROFILE_RELEASE_DEBUG=true cargo build --release --target-dir target/profile
-    perf record -g -o target/perf.data target/profile/release/world-builder --spacing 2000 --out target/profile/world.npz
+    perf record -g -o target/perf.data target/profile/release/world-builder --cell 18 --out target/profile/world.npz
     perf report -i target/perf.data
 
 `perf` needs `kernel.perf_event_paranoid` at 2 or lower to record our own

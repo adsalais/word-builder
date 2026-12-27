@@ -9,19 +9,19 @@ use world_builder::{beaches, dunes, hollows, reefs, wonders};
 const USAGE: &str = "\
 world-builder [options]
   --seed N            world to make (42)
-  --size EAST NORTH   extent in km, multiples of 256 (768 1280)
-  --spacing M         side of a cell in metres: 1000, 2000, 4000 or 8000 (1000)
+  --size EAST NORTH   extent in chunks of 83.9 km (9 15)
+  --cell LEVEL        cells of 2^LEVEL cm: 17 for 1311 m, 18 or 19 (17)
   --land SHARE        target share of land, 0.2 to 0.65 (0.5)
   --epochs N          steps of 2000 years (50)
-  --fine M            side of a cell of the final relief in metres: 250, 500 or
-                      1000, 0 for none (250)
+  --fine LEVEL        cells of the final relief: 15 for 328 m, 16 or 17, 0 for
+                      none (15)
   --out FILE          atlas to write, with a picture and a list of the natural
                       wonders beside it (world.npz)";
 
 struct Args {
     settings: Settings,
     epochs: usize,
-    fine: usize,
+    fine: u32,
     out: PathBuf,
 }
 
@@ -29,7 +29,7 @@ fn parse() -> Option<Args> {
     let mut args = Args {
         settings: Settings::new(42),
         epochs: 50,
-        fine: 250,
+        fine: 15,
         out: PathBuf::from("world.npz"),
     };
     let mut words = std::env::args().skip(1);
@@ -38,7 +38,7 @@ fn parse() -> Option<Args> {
         match word.as_str() {
             "--seed" => args.settings.seed = next()?.parse().ok()?,
             "--size" => args.settings.size = (next()?.parse().ok()?, next()?.parse().ok()?),
-            "--spacing" => args.settings.spacing = next()?.parse().ok()?,
+            "--cell" => args.settings.cell = next()?.parse().ok()?,
             "--land" => args.settings.land = next()?.parse().ok()?,
             "--epochs" => args.epochs = next()?.parse().ok()?,
             "--fine" => args.fine = next()?.parse().ok()?,

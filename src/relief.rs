@@ -3,7 +3,7 @@
 
 use crate::flood::{basins, ocean};
 use crate::geology;
-use crate::grid::{Grid, add, each, ramp, update};
+use crate::grid::{Grid, add, each, ramp, side, update};
 use crate::hollows::Marsh;
 use crate::landforms::{self, Mark};
 use crate::life::Life;
@@ -21,9 +21,9 @@ use crate::{beaches, coast, fjords};
 /// Rounds of erosion, and the epochs each one stands for.
 const ROUNDS: usize = 8;
 const EPOCHS: f64 = 2.0;
-/// Smallest basin of the simulation that the fine relief keeps, in its cells.
-/// Smaller ones come from the roughness of its grid.
-const BASIN: usize = 4;
+/// Smallest basin of the simulation that the fine relief keeps, in m2. Smaller
+/// ones come from the roughness of its grid.
+const BASIN: f64 = 4.0e6;
 /// Smallest lake of the fine relief, in m2.
 const POND: f64 = 4.0e5;
 /// Side of the regions that keep their mean height, in metres.
@@ -201,14 +201,14 @@ fn beds(lens: &Lens, z: &[f64], flow: &Flow, still: &[bool]) -> Vec<f64> {
 }
 
 impl Relief {
-    /// `spacing` is the side of a cell in metres.
-    pub fn new(world: &World, spacing: usize, life: &Life) -> Self {
+    /// Cells of the level `cell`, as in `Settings`.
+    pub fn new(world: &World, cell: u32, life: &Life) -> Self {
         let towers = &life.towers;
         let from = &world.grid;
-        let times = from.h as usize / spacing;
+        let times = (from.h / side(cell)) as usize;
         assert!(
-            times > 1 && [250, 500, 1000].contains(&spacing),
-            "fine cells of 250, 500 or 1000 m, smaller than those of the simulation"
+            times > 1 && (15..=17).contains(&cell),
+            "fine cells of level 15 to 17, smaller than those of the simulation"
         );
         let grid = from.finer(times);
         let n = grid.cells();
@@ -219,7 +219,11 @@ impl Relief {
         let above = &waters.z;
         let mut hollow = vec![false; from.cells()];
         let wide = basins(from, &Routes::new(from, above).lake);
-        for c in wide.into_iter().filter(|b| b.len() >= BASIN).flatten() {
+        for c in wide
+            .into_iter()
+            .filter(|b| b.len() as f64 * from.h * from.h >= BASIN)
+            .flatten()
+        {
             hollow[c] = true;
         }
         let still = each(from.cells(), |c| still[c] && hollow[c]);
@@ -336,7 +340,7 @@ impl Relief {
         let wet = each(n, |c| {
             from.between(|k| [world.wetness(k, waters.climate.mean(k))], lens.at(c))[0]
         });
-        let region = (REGION / grid.h) as usize;
+        let region = grid.across(REGION);
         let mut raised = vec![0.0; n];
         let mut ease = Vec::new();
         let slopes = Slopes {

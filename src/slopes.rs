@@ -194,7 +194,7 @@ pub fn aquifer(
     // Nothing moves out at sea.
     let spans = grid.spans(|c| !sea[c], 1);
     let mut state = vec![(0.0, 0.0); z.len()];
-    for _ in 0..4 * grid.detail().pow(2) {
+    for _ in 0..grid.steps_around(4) {
         // Height of the water, and the most that may leave on one side.
         grid.along(&spans, &mut state, |c, v| {
             if !sea[c] {

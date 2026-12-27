@@ -426,7 +426,7 @@ impl Relief {
                 if open[c] { 0.0 } else { ink[c] as f64 },
             )
         };
-        let times = (PIXEL / grid.h).max(1.0) as usize;
+        let times = grid.across(PIXEL);
         let coarse = grid.coarser(times);
         let wide = coarse.cols - 2 * coarse.pad;
         let high = coarse.rows - 2 * coarse.pad;

@@ -169,7 +169,7 @@ pub fn chain(seed: u64, grid: &Grid, continent: &mut Continent, lat: &[f64]) -> 
                 .max_by(|a, b| a.0.total_cmp(&b.0))
                 .map(|(least, turn)| (least + 9000.0 * luck[c], turn, c))
         };
-        let step = (8000.0 / wide.h) as usize;
+        let step = wide.across(8000.0);
         let places: Vec<usize> = wide
             .core()
             .filter(|c| {
@@ -532,7 +532,7 @@ mod tests {
     #[test]
     fn the_chain_stands_in_warm_and_open_sea() {
         let settings = crate::world::Settings {
-            spacing: 4000,
+            cell: 19,
             ..crate::world::Settings::new(42)
         };
         let world = crate::world::World::new(&settings);
@@ -543,7 +543,7 @@ mod tests {
             .unwrap();
         assert!(world.z[peak] > 300.0 && chain.vent.is_some());
         assert!(zones::sea_level(world.lat[peak], 0.0) >= WARM - 1.0);
-        assert!(grid.place(peak).1 < SOUTH * 1280000.0);
+        assert!(grid.place(peak).1 < SOUTH * grid.y(grid.rows - grid.pad));
         // Coral follows the sea there, and nowhere on the mainland.
         assert_eq!(chain.coral(peak, 5.0, 900.0, -900.0), 5.0);
         assert!(chain.coral(peak, 5.0, -37.0, 60.0) > 10.0);

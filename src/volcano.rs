@@ -62,7 +62,7 @@ impl Eruption {
 
 /// Let lava run down before it freezes. It stops on gentle slopes.
 pub fn run(grid: &Grid, z: &[f64], mut lava: Vec<f64>) -> Vec<f64> {
-    for _ in 0..4 * grid.detail().pow(2) {
+    for _ in 0..grid.steps_around(4) {
         let push = |a: usize, b: usize, k: usize| {
             (z[a] + lava[a] - z[b] - lava[b] - 0.055 * grid.reach(k)).max(0.0) / 16.0
         };

@@ -2,7 +2,7 @@
 
 use crate::flood::ocean_beyond;
 use crate::fourier::blur;
-use crate::grid::{Grid, each, ramp};
+use crate::grid::{Grid, WIDE, each, ramp, side};
 use crate::noise::Noise;
 use crate::plates::{Boundary, PLATES, collide};
 use crate::random::Random;
@@ -12,9 +12,6 @@ use std::f64::consts::PI;
 pub const MARGIN: f64 = 16000.0;
 /// Depth of water that keeps a bay open for the whole run.
 const STRAIT: f64 = 200.0;
-/// Plate boundaries are narrow. They are sampled at this spacing for every grid,
-/// which then shows the same continent.
-const REFERENCE: usize = 2000;
 
 pub struct Continent {
     pub height: Vec<f64>,
@@ -49,7 +46,8 @@ struct Draft {
     motion: Vec<[f64; 2]>,
 }
 
-/// Continents and ranges at the reference spacing.
+/// Continents and ranges on cells of the level `WIDE`. Plate boundaries are narrow:
+/// sampled there for every grid, they show the same continent.
 fn draft(seed: u64, grid: &Grid, size: [f64; 2]) -> Draft {
     let g = |key, spacing| grid.noise(seed, key, spacing);
     // Plate edges are straight. Bend them at every scale down to a few cells, or
@@ -268,7 +266,7 @@ impl Continent {
         } = if grid.detail() > 1 {
             refine(seed, draft(seed, &grid.coarser(grid.detail()), size), grid)
         } else {
-            let fine = grid.finer(grid.h as usize / REFERENCE);
+            let fine = grid.finer((grid.h / side(WIDE)) as usize);
             coarsen(draft(seed, &fine, size), &fine, grid)
         };
         let g = |key, spacing| grid.noise(seed, key, spacing);
