@@ -185,6 +185,17 @@ pub fn rounding(kind: u8) -> f64 {
     }
 }
 
+/// How steep the hills of a country are, 1 for most: beds of sandstone stand up, soft ground
+/// does not.
+pub fn hills(kind: u8) -> f64 {
+    match kind {
+        BASIN | FOLDED => 1.15,
+        LOWLAND => 0.65,
+        PLATFORM => 0.85,
+        _ => 1.0,
+    }
+}
+
 /// Whether a coast of this country falls steeply into the sea.
 pub fn steep(kind: u8) -> bool {
     [SHIELD, FOLDED, VOLCANIC].contains(&kind)

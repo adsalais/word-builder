@@ -9,7 +9,7 @@
 
 use crate::atlas::{Layer, Values, load};
 use crate::gpu::Gpu;
-use crate::grid::Grid;
+use crate::grid::{Grid, ramp};
 use crate::noise::Noise;
 use crate::ribs;
 use crate::rivers::section;
@@ -607,7 +607,9 @@ impl Land {
             let (low, high) = around.fold((self.z[k], self.z[k]), |(low, high), z| {
                 (low.min(z), high.max(z))
             });
-            [((high - low) as f64 / 100.0).clamp(0.03, 1.0)]
+            // Plains are never quite level, but for the shores.
+            let least = 0.16 * ramp((self.z[k] as f64 - 2.0) / 12.0);
+            [((high - low) as f64 / 100.0).clamp(0.03f64.max(least), 1.0)]
         };
         let add = frame.each(|c| {
             let (x, y) = frame.place(c);

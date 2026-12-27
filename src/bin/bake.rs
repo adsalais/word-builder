@@ -19,7 +19,8 @@ use world_store::tiles::{
 
 const USAGE: &str = "\
 bake WORLD.npz DEPTH FOLDER [MEGABYTES] [--progress]
-  carves the world at 82 m (DEPTH 1), 41 m (2) or 20 m (3) into the store in FOLDER. Takes
+  carves the world at 82 m (DEPTH 1), 41 m (2) or 20 m (3) into FOLDER: the store in
+  `tiles`, the map in `world.png` and the wonders in `world.txt`. Takes
   MEGABYTES of the graphics card at most. With --progress, tells how much is done";
 
 /// Rounds between two meetings of the chunks.
@@ -30,7 +31,10 @@ const MARGIN: usize = 16;
 /// 256 take as long, three times the room, and hold more empty sea.
 const PARTS: [usize; 2] = [128, 64];
 /// Slopes where the ground begins to be bare rock, and where all of it is.
-const BARE: [f32; 2] = [0.62, 0.98];
+const BARE: [f32; 2] = [0.66, 0.9];
+/// How much steeper ribs are taken to be, and gullies less so, for how high they stand over
+/// the ground beside: snow and soil gather in gullies.
+const RIBS: f32 = 2.5;
 /// Depth of ice in metres that hides all rock.
 const HIDDEN: f64 = 6.0;
 /// For each level of rivers: the least flow in m3/s, and points in a cell of the atlas.
@@ -66,10 +70,12 @@ fn bake(world: &str, depth: usize, folder: &Path, most: Option<usize>) -> Result
     let cells = |part: usize| ((part + 2 * margin) * times).pow(2);
     let part = PARTS.into_iter().find(|&part| gpu.fits(cells(part)));
     let part = part.ok_or("the graphics card has too little room")?;
-    if folder.exists() {
-        return Err(format!("{} is already there", folder.display()).into());
+    let tiles = folder.join("tiles");
+    if tiles.exists() {
+        return Err(format!("{} is already there", tiles.display()).into());
     }
-    let store = Store::open(folder)?;
+    std::fs::create_dir_all(folder)?;
+    let store = Store::open(&tiles)?;
     println!(
         "{}: parts of {:.0} km, {} MB",
         gpu.name,
@@ -174,6 +180,14 @@ fn bake(world: &str, depth: usize, folder: &Path, most: Option<usize>) -> Result
             store.add_rivers((level, x, y), &courses, points)?;
         }
     }
+    // All that belongs to a world goes with it.
+    for kind in ["png", "txt"] {
+        let (from, to) = (Path::new(world).with_extension(kind), folder.join("world"));
+        let to = to.with_extension(kind);
+        if from.exists() && from != to {
+            std::fs::copy(from, to)?;
+        }
+    }
     // Last, so that a world that was not finished has none.
     store.describe(&sheet::about(Path::new(world), level)?)?;
     store.finish()?;
@@ -222,6 +236,16 @@ fn bare(z: &[f32], n: usize, h: f32) -> Vec<i32> {
         let south = if i > 0 { c - n } else { c };
         let north = if i + 1 < n { c + n } else { c };
         let steep = east.hypot(slope(south, north, n));
+        // (Only between two sides: a slope alone is no rib.)
+        let over = |step: usize, inside: bool| {
+            if inside {
+                z[c] - (z[c - step] + z[c + step]) / 2.0
+            } else {
+                0.0
+            }
+        };
+        let rib = over(2, j > 1 && j + 2 < n) + over(2 * n, i > 1 && i + 2 < n);
+        let steep = steep + (RIBS * rib / (4.0 * h)).clamp(-0.4, 0.4) * steep.min(1.0);
         let part = grid::ramp(((steep - BARE[0]) / (BARE[1] - BARE[0])) as f64);
         (part * ALL_BARE as f64).round() as i32
     };
