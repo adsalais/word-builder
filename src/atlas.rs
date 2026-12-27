@@ -1,7 +1,10 @@
 //! The finished world as named layers, saved in the `.npz` format of numpy.
 
 use crate::beds::Export;
-use crate::biomes::{COLD_DESERT, HOT_DESERT, Place, SAND_SEA, oases, shore};
+use crate::biomes::{
+    COLD_DESERT, FLOODED_GRASSLAND, HOT_DESERT, Place, SALT_FLAT, SAND_SEA, SAVANNA, SEMI_DESERT,
+    oases, shore,
+};
 use crate::dunes::{self, Desert, Sands};
 use crate::flood::basins;
 use crate::grid::{Grid, each};
@@ -11,6 +14,7 @@ use crate::plants;
 use crate::relief::Relief;
 use crate::rivers::{Routes, section};
 use crate::rock;
+use crate::scars::{Ground, Meteor, Valley};
 use crate::shores;
 use crate::slopes::capacity;
 use crate::towers::{Country, Towers, coastal_rain};
@@ -99,7 +103,10 @@ impl Atlas {
             world.temp[c] + zones::inland_warmth(world.lat[c], maritime[c])
         });
         let ground = each(n, |c| zones::at_ground(temp[c], waters.z[c], world.lat[c]));
-        let air = shores::air(g, &waters.z, &waters.flow, &world.lat, &ground);
+        // The water of the inland delta is a marsh, not a lake.
+        let hollows = &world.hollows;
+        let delta = each(n, |c| hollows.spreads(g, c));
+        let air = shores::air(g, &waters.z, &waters.flow, &world.lat, &ground, &delta);
         // Large lakes steady the seasons as well.
         let calm = each(n, |c| 1.0 - (1.0 - maritime[c]) * (1.0 - air.calm[c]));
         let temp = each(n, |c| {
@@ -119,7 +126,7 @@ impl Atlas {
         let sediment = each(n, |c| (world.stock[c] + waters.silt[c]).max(0.0));
         let hollow = Routes::new(g, &z).lake;
         let next = each(n, |c| flow.next(c).unwrap_or(c));
-        let pool = each(n, |c| routes.lake[c] && stored[c] > POOL);
+        let pool = each(n, |c| routes.lake[c] && stored[c] > POOL && !delta[c]);
         // A lake can be too shallow to draw near its inlets and outlet. The river
         // crosses it there.
         let river = each(n, |c| !routes.sea[c] && !pool[c] && flow.q[c] > YEAR);
@@ -132,7 +139,7 @@ impl Atlas {
         });
         // Hollows whose lake evaporates. Desert rivers may end there. Salt gathers
         // on the bottom only, not on the flanks.
-        let dry_bed = each(n, |c| hollow[c] && !pool[c]);
+        let dry_bed = each(n, |c| hollow[c] && !pool[c] && !delta[c]);
         let mut salt = vec![false; n];
         for hollow in basins(g, &hollow) {
             let low = hollow.iter().map(|&c| z[c]).fold(f64::INFINITY, f64::min);
@@ -189,10 +196,14 @@ impl Atlas {
             rain: &mean,
             maritime: &maritime,
             lava: &world.fresh,
-            taken: &each(n, |c| world.tables.part[c] > 0.05 || ice[c] > 1.0),
+            taken: &each(n, |c| {
+                world.tables.part[c] > 0.05 || ice[c] > 1.0 || hollows.holds(c)
+            }),
         };
         let (niches, brine) = Niche::all(&land);
-        let pink = PinkLake::new(&land, &brine);
+        // The lake of the giant crater belongs to that wonder.
+        let other = each(n, |c| brine[c] && !hollows.holds(c));
+        let pink = PinkLake::new(&land, &other);
         let mut salts = each(n, |c| if brine[c] { Water::Salt } else { Water::Fresh });
         pink.cells.iter().for_each(|&c| salts[c] = Water::Pink);
         let traits = each(n, |c| Traits {
@@ -241,7 +252,10 @@ impl Atlas {
             flow,
             sediment: &sediment,
             bed: &dry_bed,
-            tables: &world.tables.part,
+            tables: &each(n, |c| {
+                let made = hollows.part.get(c).copied().unwrap_or(0.0);
+                world.tables.part[c].max(if delta[c] { 1.0 } else { made })
+            }),
             wind: &wind,
         });
         let part = &world.tables.part;
@@ -254,7 +268,9 @@ impl Atlas {
             rain: &waters.climate.rain,
             maritime: &maritime,
             wind: &wind,
-            taken: &each(n, |c| pool[c] || sands.part[c] > 0.0 || part[c] > 0.05),
+            taken: &each(n, |c| {
+                pool[c] || sands.part[c] > 0.0 || part[c] > 0.05 || hollows.holds(c)
+            }),
         });
         let plants = each(n, |c| {
             if routes.sea[c] || pool[c] {
@@ -273,9 +289,35 @@ impl Atlas {
             rock: &world.rock,
             sediment: &sediment,
             taken: &each(n, |c| {
-                pool[c] || sands.part[c] > 0.0 || part[c] > 0.05 || lagoons.part[c] > 0.0
+                pool[c]
+                    || sands.part[c] > 0.0
+                    || part[c] > 0.05
+                    || lagoons.part[c] > 0.0
+                    || hollows.holds(c)
             }),
         });
+        let places = Ground {
+            seed: world.seed,
+            grid: g,
+            z: &z,
+            flow,
+            lat: &world.lat,
+            temp: &ground,
+            rock: &world.rock,
+            desert: &each(n, |c| [HOT_DESERT, COLD_DESERT].contains(&biome[c])),
+            taken: &each(n, |c| {
+                pool[c]
+                    || sands.part[c] > 0.0
+                    || part[c] > 0.05
+                    || lagoons.part[c] > 0.0
+                    || ice[c] > 1.0
+                    || world.fjords.swell[c] > 0.3
+                    || towers.part[c] > 0.0
+                    || hollows.holds(c)
+            }),
+        };
+        let valley = Valley::new(&places);
+        let meteor = Meteor::new(&places);
         let cover = each(n, |c| {
             if sands.part[c] > 0.0 || lagoons.part[c] > 0.0 {
                 return rock::SAND;
@@ -326,6 +368,15 @@ impl Atlas {
                 *v = SAND_SEA;
             }
             *v = wonders::biome(*v, lagoons.part[c]);
+            let (x, y) = g.place(c);
+            if [HOT_DESERT, SEMI_DESERT, SALT_FLAT].contains(v)
+                && hollows.grassy(x, y, *v == SALT_FLAT)
+            {
+                *v = SAVANNA;
+            }
+            if delta[c] && stored[c] > 0.0 {
+                *v = FLOODED_GRASSLAND;
+            }
         });
         out.byte("biome", &biome);
         out.byte("dunes", &each(n, |c| sands.kind(c)));
@@ -416,11 +467,24 @@ impl Atlas {
             let [east, north] = group.at;
             wonders.extend([group.kind as f64, east, north, group.area]);
         }
+        for hollow in &hollows.list {
+            let [east, north] = hollow.at;
+            wonders.extend([hollow.kind as f64, east, north, hollow.area]);
+        }
+        for (verdict, area) in [
+            (&valley.verdict, valley.area),
+            (&meteor.verdict, meteor.area),
+        ] {
+            if let Some([east, north]) = verdict.at {
+                wonders.extend([verdict.kind as f64, east, north, area]);
+            }
+        }
         // Kinds that found no place.
         let mut out_of_place: Vec<u8> = towers
             .verdicts
             .iter()
-            .chain([&pink.verdict])
+            .chain([&pink.verdict, &valley.verdict, &meteor.verdict])
+            .chain(&hollows.verdicts)
             .filter(|v| v.at.is_none())
             .map(|v| v.kind)
             .collect();
@@ -525,6 +589,9 @@ impl Atlas {
                 lagoons,
                 pink,
                 towers,
+                hollows: hollows.outline(),
+                valley,
+                meteor,
             },
         }
     }
@@ -543,7 +610,10 @@ impl Atlas {
             fits: Vec::new(),
         };
         let all = [&first, &life.pink.verdict].into_iter();
-        let all = all.chain(&life.towers.verdicts);
+        let all = all
+            .chain(&life.towers.verdicts)
+            .chain(&life.hollows.verdicts)
+            .chain([&life.valley.verdict, &life.meteor.verdict]);
         lines.extend(all.map(|v| v.to_string()));
         // Those of the fine relief.
         for kind in [wonders::FALL, wonders::BLUE_HOLE] {

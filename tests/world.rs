@@ -4,7 +4,7 @@ use world_builder::atlas::{Atlas, Values};
 use world_builder::biomes::{AT_SEA, BIOMES};
 use world_builder::relief::Relief;
 use world_builder::world::{Settings, World, YEAR};
-use world_builder::{beaches, dunes, reefs, wonders};
+use world_builder::{beaches, dunes, hollows, reefs, wonders};
 
 fn grown(seed: u64, epochs: usize) -> Atlas {
     let mut world = World::new(&Settings {
@@ -80,6 +80,7 @@ fn the_fine_relief_keeps_the_world_and_its_rivers() {
         ..Settings::new(42)
     });
     (0..12).for_each(|_| _ = world.step());
+    world.hollow();
     let life = Atlas::new(&world).life;
     let mut relief = Relief::new(&world, 1000, &life);
     let above = |z: &[f64]| {
@@ -115,6 +116,7 @@ fn the_fine_relief_keeps_the_world_and_its_rivers() {
         let wet = relief.sea[c] || water[c] > 0.0 || relief.flow[c] > 1.0;
         assert!(sand == 0.0 || sand > 0.0 && !wet);
     }
+    hollows::raise(&life, &mut relief);
     reefs::raise(&life, &mut relief);
     beaches::lay(&life, &mut relief);
     let sandy = (0..relief.z.len()).filter(|&c| relief.beach[c]);

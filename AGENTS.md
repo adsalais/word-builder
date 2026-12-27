@@ -21,6 +21,9 @@ Diverse and surprising landscapes matter more than physical accuracy.
   `wonders.rs` names the natural wonders and places the lagoon dunes.
   `towers.rs` places the wonders made of towers of rock, and the common hills of
   limestone.
+  `hollows.rs` makes the wonders that hold water: the giant crater, the ring lake
+  and the inland delta. `scars.rs` cuts the granite valley and the meteor crater
+  into the fine relief.
   `geology.rs` shares the land between six kinds of country, each with its own
   rocks. `rock.rs` holds the rocks and how they resist.
   `landforms.rs` gives each kind of country the relief it had before the first
@@ -54,8 +57,8 @@ started at once filled it, and the system killed the session.
 - Measured for one Python world: 1.6 GB to create at 4 km, 1.3 GB and 8.5
   minutes for a whole run at 2 km. Measure a finer grid alone
   (`/usr/bin/time -v`) before relying on it.
-- Whole runs in Rust: 5.0 GB and 88 seconds with the relief at 250 m, 2.6 GB
-  and 45 seconds without it (`--fine 0`), 0.8 GB and 16 seconds without it at
+- Whole runs in Rust: 5.2 GB and 93 seconds with the relief at 250 m, 2.7 GB
+  and 50 seconds without it (`--fine 0`), 0.8 GB and 16 seconds without it at
   2 km. Memory traffic is the limit, not arithmetic: 8 threads are as fast as
   16, so `main.rs` starts no more. Fewer passes over the grid help more than
   faster formulas.
@@ -135,7 +138,7 @@ the shore. They are a biome of the fine relief. During the epochs, bays and cora
 take away up to 80% of the wear by waves. The tide keeps low lagoons near the sea
 open, so they are sea on both maps.
 
-Nine biomes depend on more than rain and warmth. New ones go at the end of the list
+Ten biomes depend on more than rain and warmth. New ones go at the end of the list
 in `biomes.rs`, since atlases store their number. Fray every limit with `blend`, or
 borders follow straight bands of rain and latitude.
 
@@ -150,6 +153,7 @@ borders follow straight bands of rain and latitude.
   world whose deserts have no such coast holds almost no fog desert.
 - Salt lake: a lake without outlet in dry air.
 - Kelp forest: rocky and lively sea of 3 to 32 m, colder than corals like.
+- Flooded grassland: only in the inland delta, about 100 km2.
 
 The layer `salt_lake` marks the salt lakes, and `badlands` how much of each cell is
 badlands, from 0 to 1.
@@ -182,11 +186,30 @@ the kinds that are missing.
    atoll. Only on the fine relief.
 10. Pink lake, after Lake Natron in Tanzania: the salt lake that is warmest, driest
     and shallowest for its size. The other salt lakes are pale.
+11. Giant crater, after Ngorongoro in Tanzania: a volcano that fell in, 20 km wide
+    and about 600 m deep, with savanna and a small lake on its floor. In volcanic
+    country, warm and half dry.
+12. Ring lake, after Manicouagan in Canada: old glaciers dug out the ring that a
+    meteor left. 28 km wide, on the cold shield.
+13. Meteor crater, after the one of Arizona: a young bowl of 2 to 3 km with a raised
+    rim, in a flat desert. Only on the fine relief.
+14. Granite valley, after Yosemite in California: a trough with walls of up to 1 km,
+    where side streams fall. It often holds the highest waterfall. Only on the fine
+    relief.
+15. Inland delta, after the Okavango in Botswana: a river spreads over a flat and dry
+    plain and the air takes most of its water. Channels lined with reeds, flooded
+    grass and islands. There `fine_water` is the height of the flood, under 40 cm on
+    the grass.
 
 2 to 5 and 7 are steps of one story: cracks open in a thick rock and its walls
 move back. They come after the erosion of the fine relief, as rain sinks into
 such rock. Their walls are thinner than its cells, so it holds their mean height.
 `Hills` in `towers.rs` gives their true shape to the local terrain.
+
+11, 12 and 15 are hollows of both maps, made by `World::hollow` after the last epoch.
+The balance of the lakes then fills them, so the crater and the delta need the right
+share of water: too little leaves salt, too much drowns the grass. No glacier or river
+may cut the banks of the ring lake, or it runs empty.
 
 `karst` tells how far rain has dissolved bare limestone, from 0 to 1. The layer
 `waterfalls` lists the falls of the fine relief: east, north, height in metres

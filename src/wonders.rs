@@ -24,9 +24,14 @@ pub const DRUMS: u8 = 7;
 pub const SEA_STACKS: u8 = 8;
 pub const BLUE_HOLE: u8 = 9;
 pub const PINK_LAKE: u8 = 10;
+pub const CRATER: u8 = 11;
+pub const RING_LAKE: u8 = 12;
+pub const METEOR: u8 = 13;
+pub const GRANITE_VALLEY: u8 = 14;
+pub const INLAND_DELTA: u8 = 15;
 
 /// Names of the kinds, from 1.
-pub const NAMES: [&str; 10] = [
+pub const NAMES: [&str; 15] = [
     "lagoon dunes",
     "tepuis",
     "stone pillars",
@@ -37,9 +42,15 @@ pub const NAMES: [&str; 10] = [
     "sea stacks",
     "blue hole",
     "pink lake",
+    "giant crater",
+    "ring lake",
+    "meteor crater",
+    "granite valley",
+    "inland delta",
 ];
 
 /// How well the best place for a wonder suits it.
+#[derive(Clone)]
 pub struct Verdict {
     pub kind: u8,
     /// East and north, for a wonder that has its place.

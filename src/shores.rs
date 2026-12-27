@@ -136,8 +136,8 @@ pub fn mist(
     }
 }
 
-/// `temp` is the mean at the ground.
-pub fn air(grid: &Grid, z: &[f64], flow: &Flow, lat: &[f64], temp: &[f64]) -> Air {
+/// `temp` is the mean at the ground. The water of a `marsh` changes nothing.
+pub fn air(grid: &Grid, z: &[f64], flow: &Flow, lat: &[f64], temp: &[f64], marsh: &[bool]) -> Air {
     /// Part of what the air could drink that falls again on the shore of a
     /// large lake.
     const SHARE: f64 = 0.32;
@@ -147,6 +147,7 @@ pub fn air(grid: &Grid, z: &[f64], flow: &Flow, lat: &[f64], temp: &[f64]) -> Ai
     const END: f32 = 1.8;
     let n = z.len();
     let (all, mut from) = lakes(grid, flow);
+    (0..n).filter(|&c| marsh[c]).for_each(|c| from[c] = 0);
     let area = |k: u32| all[k as usize - 1].len() as f64 * grid.h * grid.h / 1e6;
     let reach = |k: u32| 1000.0 * (2.0 + 1.1 * area(k).sqrt());
     let far = drift(grid, z, lat, &flow.routes.sea, &mut from, reach, END);
@@ -425,7 +426,14 @@ mod tests {
     fn a_lake_dampens_the_air_around_it() {
         let (grid, z, flow) = valley();
         let same = |v: f64| vec![v; z.len()];
-        let air = air(&grid, &z, &flow, &same(25.0), &same(25.0));
+        let air = air(
+            &grid,
+            &z,
+            &flow,
+            &same(25.0),
+            &same(25.0),
+            &vec![false; z.len()],
+        );
         let row = |j: usize| 30 * grid.cols + j;
         let shore = (50..119)
             .find(|&j| flow.routes.depth[row(j)] <= SHALLOW)

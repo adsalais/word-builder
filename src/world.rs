@@ -10,6 +10,7 @@ use crate::flood::{basins, flooded, ocean};
 use crate::fourier::blur;
 use crate::geology::{self, Geology};
 use crate::grid::{AROUND, Grid, add, each, ramp, update};
+use crate::hollows::{Hollows, Scene};
 use crate::ice::{Ice, WINDOW};
 use crate::landforms;
 use crate::plants;
@@ -93,6 +94,8 @@ pub struct World {
     hot_motion: [f64; 2],
 
     pub chain: Chain,
+    /// Wonders of the end of the run. `World::hollow` makes them.
+    pub hollows: Hollows,
 
     epoch: usize,
     datum: f64,
@@ -223,6 +226,7 @@ impl World {
             hot,
             hot_motion,
             chain,
+            hollows: Hollows::default(),
             epoch: 0,
             datum: 0.0,
             dryness: 0.5,
@@ -737,6 +741,29 @@ impl World {
         }
     }
 
+    /// Makes the wonders that are hollows of the ground, once the epochs are over.
+    pub fn hollow(&mut self) {
+        let waters = self.waters();
+        let (z, sky) = (&waters.z, &waters.climate);
+        let n = z.len();
+        let temp = each(n, |c| zones::at_ground(self.temp[c], z[c], self.lat[c]));
+        self.hollows = Hollows::new(&Scene {
+            seed: self.seed,
+            grid: &self.grid,
+            z,
+            flow: &waters.flow,
+            lat: &self.lat,
+            temp: &temp,
+            rain: &each(n, |c| sky.mean(c)),
+            loss: &each(n, |c| self.lake_loss(c, z[c], sky)),
+            kind: &self.geology.kind,
+            ice: &self.ice.depth,
+            taken: &each(n, |c| {
+                self.tables.part[c] > 0.05 || self.fjords.swell[c] > 0.2 || waters.cut[c] > 0.0
+            }),
+        });
+    }
+
     /// The rivers over the final ground, and the lakes they can fill. During the
     /// epochs, every hollow is a lake that gathers sediment.
     pub fn waters(&self) -> Waters {
@@ -744,6 +771,14 @@ impl World {
         let mut z = self.above_sea();
         let mut silt = floors(grid, &z);
         add(&mut z, &silt);
+        let hollows = &self.hollows;
+        if !hollows.list.is_empty() {
+            add(&mut z, &hollows.change);
+            update(&mut silt, |c, v| match hollows.soil[c] {
+                Some(soil) => *v = soil - self.stock[c],
+                None => *v += hollows.change[c].min(0.0),
+            });
+        }
         let run = |z: &[f64]| {
             let sky = self.climate(z, &ocean(grid, z));
             let loss = |c: usize| self.lake_loss(c, z[c], &sky);
@@ -753,7 +788,8 @@ impl World {
 
         let place = |c| grid.place(c);
         // The sea enters the valleys that old glaciers dug.
-        let troughs = self.cold_land(&z, &run(&z).1).troughs();
+        let mut troughs = self.cold_land(&z, &run(&z).1).troughs();
+        troughs.retain(|p| !hollows.banks(grid.place(p.cell)));
         let cut = fjords::carve(grid, &mut z, &troughs, 0.0, &place);
         update(&mut silt, |c, v| *v -= cut[c]);
         let (mut sky, mut flow) = run(&z);

@@ -2,14 +2,19 @@
 //! find its own.
 
 use crate::beaches::smooth;
-use crate::biomes::{BEACH, COLD_DESERT, CORAL_REEF, HOT_DESERT, KELP_FOREST, Place, SAND_SEA};
+use crate::biomes::{
+    BEACH, COLD_DESERT, CORAL_REEF, FLOODED_GRASSLAND, HOT_DESERT, KELP_FOREST, Place, SALT_FLAT,
+    SAND_SEA, SAVANNA, SEMI_DESERT, SWAMP,
+};
 use crate::dunes::Sands;
 use crate::flood::basins;
 use crate::grid::{Grid, each, ramp};
+use crate::hollows::{Hollows, Marsh};
 use crate::niches::{Niche, Water};
 use crate::noise::Noise;
 use crate::reefs;
 use crate::relief::{Lens, Relief};
+use crate::scars::{Meteor, Valley};
 use crate::towers::Towers;
 use crate::wonders::{self, Lagoons, PinkLake};
 use crate::zones;
@@ -53,6 +58,9 @@ pub struct Life {
     pub lagoons: Lagoons,
     pub pink: PinkLake,
     pub towers: Towers,
+    pub hollows: Hollows,
+    pub valley: Valley,
+    pub meteor: Meteor,
 }
 
 impl Life {
@@ -119,6 +127,12 @@ impl Life {
             if relief.beach[c] {
                 return BEACH;
             }
+            match relief.marsh.get(c) {
+                Some(Marsh::Flooded) => return FLOODED_GRASSLAND,
+                Some(Marsh::Reeds) => return SWAMP,
+                Some(Marsh::Island) => return SAVANNA,
+                _ => (),
+            }
             if kelp[c] {
                 return KELP_FOREST;
             }
@@ -180,6 +194,12 @@ impl Life {
                 niche,
             }
             .biome();
+            let [x, y] = lens.metres(c);
+            if [HOT_DESERT, SEMI_DESERT, SALT_FLAT].contains(&biome)
+                && self.hollows.grassy(x, y, biome == SALT_FLAT)
+            {
+                return SAVANNA;
+            }
             if relief.sand[c] > SAND && [HOT_DESERT, COLD_DESERT].contains(&biome) {
                 return SAND_SEA;
             }

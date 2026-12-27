@@ -6,6 +6,7 @@ use std::f64::consts::PI;
 
 const SIDE: usize = 512;
 
+#[derive(Clone)]
 pub struct Noise {
     spacing: f64,
     turn: (f64, f64),

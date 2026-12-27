@@ -4,6 +4,7 @@
 use crate::flood::{basins, ocean};
 use crate::geology;
 use crate::grid::{Grid, add, each, ramp, update};
+use crate::hollows::Marsh;
 use crate::landforms::{self, Mark};
 use crate::life::Life;
 use crate::niches;
@@ -14,7 +15,6 @@ use crate::rock::{self, Column};
 use crate::shores;
 use crate::slopes::{Slopes, gravity};
 use crate::tables::Site;
-use crate::towers::Towers;
 use crate::world::{World, YEAR, level_bed};
 use crate::{beaches, coast, fjords};
 
@@ -51,6 +51,8 @@ pub struct Relief {
     /// Sand beaches. `beaches::lay` finds them.
     pub beach: Vec<bool>,
 
+    /// Ground of the inland delta. Empty in a world without it.
+    pub marsh: Vec<Marsh>,
     /// Water running through each cell, in m3/s.
     pub flow: Vec<f64>,
     /// Waterfalls: east, north, height in metres and flow in m3/s.
@@ -89,6 +91,15 @@ impl<'a> Lens<'a> {
         (x / self.from.h + pad, y / self.from.h + pad)
     }
 
+    /// That place in metres.
+    pub(crate) fn metres(&self, c: usize) -> [f64; 2] {
+        self.scale(self.at(c))
+    }
+
+    fn scale(&self, (x, y): (f64, f64)) -> [f64; 2] {
+        [x, y].map(|v| (v - self.from.pad as f64) * self.from.h)
+    }
+
     /// Cell of the simulation around that place.
     pub(crate) fn cell(&self, (x, y): (f64, f64)) -> usize {
         let (i, j) = (y.max(0.0) as usize, x.max(0.0) as usize);
@@ -96,7 +107,7 @@ impl<'a> Lens<'a> {
     }
 
     /// The fine cell that reads a place of the simulation.
-    fn back(&self, x: f64, y: f64) -> usize {
+    pub(crate) fn back(&self, x: f64, y: f64) -> usize {
         let mut at = (x, y);
         for _ in 0..3 {
             let there = self.moved(at.0, at.1);
@@ -227,10 +238,17 @@ impl Relief {
             ((high - low) / 120.0).max(0.04).min(most)
         });
         let hills = [2200.0, 1100.0, 550.0].map(|w| (w, Noise::new(seed, 172 + w as u64, w)));
+        let hollows = &world.hollows;
         let start = each(n, |c| {
             let at = lens.at(c);
             let (x, y) = grid.place(c);
             let z = spline(from, above, at);
+            // The wonders of the simulation have sharper edges than its cells.
+            let z = if hollows.list.is_empty() {
+                z
+            } else {
+                hollows.fine(from, at, z - spline(from, &hollows.change, at))
+            };
             let rough = from.between(|k| [rough[k]], at)[0];
             let small: f64 = hills.iter().map(|(w, g)| 0.042 * w * g.at(x, y)).sum();
             // Hills and hollows do not move the shore.
@@ -314,7 +332,7 @@ impl Relief {
         });
         update(&mut stock, |c, v| *v *= 1.0 - bad[c] as f64);
         level_hollows(&grid, &hollow, &mut z, &mut stock, &bed);
-        let ground = Ground::new(world, &lens, towers);
+        let ground = Ground::new(world, &lens, life);
         let wet = each(n, |c| {
             from.between(|k| [world.wetness(k, waters.climate.mean(k))], lens.at(c))[0]
         });
@@ -407,6 +425,15 @@ impl Relief {
                 tower[c as usize] = true;
             }
             stand(&mut z, &mut stock, &mut first, tall);
+            let river = |c: usize| bed[c].is_finite();
+            let place = |c: usize| lens.metres(c);
+            let sill = hollows.sill(&grid, place, &z);
+            stand(&mut z, &mut stock, &mut first, sill);
+            let valley = life.valley.carve(from, &grid, place, &z, &area, river);
+            for &(c, _) in &valley {
+                tower[c as usize] = true;
+            }
+            stand(&mut z, &mut stock, &mut first, valley);
             level_hollows(&grid, &hollow, &mut z, &mut stock, &bed);
             let shield = |k: usize| {
                 let is = world.geology.kind[k] == geology::SHIELD;
@@ -435,6 +462,8 @@ impl Relief {
                     level_hollows(&grid, &hollow, &mut z, &mut stock, &bed);
                 }
             }
+            let new = life.meteor.dig(&grid, &z);
+            stand(&mut z, &mut stock, &mut first, new);
         }
         {
             let sea = ocean(&grid, &z);
@@ -495,6 +524,7 @@ impl Relief {
             sand: vec![0.0; n],
             reefs: Reefs::default(),
             beach: vec![false; n],
+            marsh: Vec::new(),
 
             rock,
             water: depth,
@@ -591,14 +621,14 @@ fn sink(z: &mut [f64], stock: &mut [f64], bed: &[f64]) {
 struct Ground<'a> {
     world: &'a World,
     lens: &'a Lens<'a>,
-    towers: &'a Towers,
+    life: &'a Life,
     /// Column values of the simulation, and the rock laid down during the run.
     columns: Vec<[f64; 7]>,
     laid: Vec<f64>,
 }
 
 impl<'a> Ground<'a> {
-    fn new(world: &'a World, lens: &'a Lens, towers: &'a Towers) -> Self {
+    fn new(world: &'a World, lens: &'a Lens, life: &'a Life) -> Self {
         let caps = world.beds.caps();
         let cells = world.z.len();
         Ground {
@@ -609,7 +639,7 @@ impl<'a> Ground<'a> {
             laid: each(cells, |c| world.beds.thickness(c)),
             world,
             lens,
-            towers,
+            life,
         }
     }
 
@@ -621,8 +651,16 @@ impl<'a> Ground<'a> {
             let at = lens.at(c);
             let k = lens.cell(at);
             let bed = z[c] - stock[c] - raised[c];
-            if let Some(rock) = self.towers.rock(lens.from, k, at, z[c] - stock[c]) {
+            let life = self.life;
+            if let Some(rock) = life.towers.rock(lens.from, k, at, z[c] - stock[c]) {
                 return rock;
+            }
+            if let Some(rock) = world.hollows.rock(lens.from, k, at, z[c] - stock[c]) {
+                return rock;
+            }
+            let [x, y] = lens.scale(at);
+            if life.valley.holds(x, y) {
+                return rock::GRANITE;
             }
             if let Some(rock) = world.beds.top[k].rock
                 && first[c] as f64 - bed < self.laid[k]
