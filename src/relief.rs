@@ -17,7 +17,7 @@ use crate::shores;
 use crate::slopes::{Slopes, gravity};
 use crate::tables::Site;
 use crate::world::{World, YEAR, level_bed};
-use crate::{beaches, coast, fjords};
+use crate::{beaches, coast, fjords, ranges};
 
 /// Rounds of erosion, and the epochs each one stands for.
 const ROUNDS: usize = 8;
@@ -288,11 +288,36 @@ impl Relief {
             hollow[k] || from.sides(k).any(|(_, k)| hollow[k])
         });
         level_hollows(&grid, &hollow, &mut z, &mut stock, &bed);
+        let tables = &world.tables;
+        let range: Vec<f32> = {
+            let wild = |k: usize| {
+                let other =
+                    tables.part[k] > 0.02 || hollows.change.get(k).is_some_and(|v| *v != 0.0);
+                if other { 0.0 } else { 1.0 }
+            };
+            let part = ranges::part(from, above, wild);
+            each(n, |c| from.between(|k| [part[k]], lens.at(c))[0] as f32)
+        };
+        // Hard rock stands steeper, and some massifs higher than others.
+        let massifs = [(560, 17000.0), (561, 7000.0)].map(|(key, w)| Noise::new(seed, key, w));
+        let hard: Vec<f32> = each(n, |c| {
+            let [ease] = from.between(|k| [world.erodibility[k]], lens.at(c));
+            let (x, y) = grid.place(c);
+            let luck = 0.45 * massifs[0].at(x, y) + 0.25 * massifs[1].at(x, y);
+            (ease.max(0.1).powf(-0.3).clamp(0.8, 1.2) * (0.9 + luck).clamp(0.5, 1.3)) as f32
+        });
+        let ranges = |z: &mut Vec<f64>, bed: &[f64], rounds: usize| {
+            let still = |c: usize| hollow[c] || bed[c].is_finite();
+            ranges::draw(&grid, z, &range, still, &hard, rounds, |z| {
+                run_off(world, &lens, &waters.climate, z, &near)
+            });
+        };
+        progress::at(0.05, "mountain ranges");
+        ranges(&mut z, &bed, ranges::FIRST);
         let area = {
             let flow = run_off(world, &lens, &waters.climate, &z, &near);
             each(n, |c| flow.area[c] as f32)
         };
-        let tables = &world.tables;
         // Lakes keep their banks.
         let dry = each(from.cells(), |k| {
             let wet = still[k] || from.sides(k).any(|(_, k)| still[k]);
@@ -362,7 +387,7 @@ impl Relief {
                 };
                 [geology::rounding(kind) * green * (1.0 - tables.part[k])]
             };
-            from.between(read, lens.at(c))[0] as f32 * (1.0 - bad[c])
+            from.between(read, lens.at(c))[0] as f32 * (1.0 - bad[c]) * (1.0 - range[c])
         });
         for round in 0..ROUNDS {
             let done = 0.18 + 0.49 * round as f64 / ROUNDS as f64;
@@ -418,6 +443,9 @@ impl Relief {
             });
         }
         drop((ease, wet, soft));
+        ranges(&mut z, &bed, ranges::AGAIN);
+        // No soil stays on faces.
+        update(&mut stock, |c, v| *v *= 1.0 - 0.8 * range[c] as f64);
         progress::at(0.67, "tablelands, towers and canyons");
         level_hollows(&grid, &hollow, &mut z, &mut stock, &bed);
         // Rain sinks into the rock of the towers. It hardly wears them, so they come

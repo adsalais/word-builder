@@ -240,6 +240,10 @@ impl Place {
         // Cold limits follow the warmest season, as the tree line does.
         if warm < 11.5 {
             let below = temp + zones::LAPSE * z.max(0.0) + zones::relief_cooling(z, lat);
+            // Snow lies all year on high mountains, unless the air is dry.
+            if below > 4.0 && warm < 5.5 && wet > 0.4 {
+                return ICE;
+            }
             return if below > 4.0 { ALPINE } else { TUNDRA };
         }
         if temp < 5.0 && wet >= 0.3 {

@@ -11,6 +11,7 @@ use crate::atlas::{Layer, Values, load};
 use crate::gpu::Gpu;
 use crate::grid::Grid;
 use crate::noise::Noise;
+use crate::ribs;
 use crate::rivers::section;
 use crate::rock::KINDS;
 use crate::world::YEAR;
@@ -53,6 +54,7 @@ pub struct Land {
     /// Water that runs off, in metres a year, on cells of `wide`.
     runoff: Vec<f64>,
     wide: Grid,
+    seed: u64,
     /// Small relief, as (width, field).
     hills: Vec<(f64, Noise)>,
     pub(crate) bends: [Noise; 2],
@@ -163,6 +165,7 @@ impl Land {
     ) -> Self {
         let level = |c: usize| if sea[c] { 0.0 } else { z[c] + water[c] };
         Land {
+            seed,
             top: (0..z.len()).map(level).collect(),
             wet: (0..z.len()).map(|c| sea[c] || water[c] > 0.5).collect(),
             hills: [400.0, 200.0, 100.0, 50.0, 25.0]
@@ -577,6 +580,19 @@ impl Land {
         }
     }
 
+    /// How the ground rises to the east and the north around a cell of the atlas, and
+    /// the slope of its steeper sides.
+    fn falls(&self, c: usize) -> [f64; 3] {
+        let (cols, rows) = (self.grid.cols, self.grid.rows);
+        let (i, j) = (c / cols, c % cols);
+        if self.wet[c] || i == 0 || j == 0 || i + 1 == rows || j + 1 == cols {
+            return [0.0; 3];
+        }
+        let sides = |step: usize| sides(self.z[c - step], self.z[c], self.z[c + step], self.grid.h);
+        let ((east, a), (north, b)) = (sides(1), sides(cols));
+        [east, north, a.hypot(b)]
+    }
+
     /// Add the small relief that this grid is the first to hold.
     fn roughen(&self, frame: &Frame, level: usize, z: &mut [f32]) {
         let hills = match level {
@@ -598,8 +614,41 @@ impl Land {
             let small: f64 = hills.iter().map(|(w, g)| 0.042 * w * g.at(x, y)).sum();
             (small * self.between(x, y, rough)[0]) as f32
         });
-        z.iter_mut().zip(add).for_each(|(z, add)| *z += add);
+        // Ribs follow the slopes that the grid before could hold.
+        let ribs: &[f64] = match level {
+            0 => &[900.0, 430.0],
+            1 => &[210.0],
+            2 => &[105.0],
+            _ => &[],
+        };
+        let n = frame.n;
+        let fall = |c: usize| {
+            if level == 0 {
+                let (x, y) = frame.place(c);
+                return self.between(x, y, |k| self.falls(k));
+            }
+            let (i, j) = (c / n, c % n);
+            let (west, east) = (j.saturating_sub(2), (j + 2).min(n - 1));
+            let (south, north) = (i.saturating_sub(2), (i + 2).min(n - 1));
+            let (east, a) = sides(z[i * n + west], z[c], z[i * n + east], 2.0 * frame.h);
+            let (north, b) = sides(z[south * n + j], z[c], z[north * n + j], 2.0 * frame.h);
+            [east, north, a.hypot(b)]
+        };
+        let more = frame.each(|c| {
+            let fall = fall(c);
+            let place = frame.place(c);
+            let rib = |w: &f64| ribs::at(self.seed ^ *w as u64, *w, place, fall);
+            ribs.iter().map(rib).sum::<f64>() as f32
+        });
+        let all = z.iter_mut().zip(add).zip(more);
+        all.for_each(|((z, add), more)| *z += add + more);
     }
+}
+
+/// Slope through three heights, `way` metres apart, and that of the steeper side.
+fn sides(low: f32, own: f32, high: f32, way: f64) -> (f64, f64) {
+    let (a, b) = ((own - low) as f64 / way, (high - own) as f64 / way);
+    ((a + b) / 2.0, a.abs().max(b.abs()))
 }
 
 /// The ground while it erodes.
