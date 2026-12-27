@@ -111,6 +111,11 @@ fine relief, and again after it. So summits come to 5500 m in the fine relief, a
 3500 m on the wide map. `ribs.rs` adds the gullies of the faces at 82 and 41 m. They
 depend on the place and its slope alone, so chunks agree.
 
+On even slopes, streams run straight along the rows, columns and diagonals of the cells:
+world 42 had 1600 valleys of more than 3 km without a bend. So the steepness changes within
+a kilometre or two (`UNEVEN` in `relief.rs`), which leaves 600. With twice as much, 400 are
+left, but the ranges fall apart into lumps.
+
 Hills are drawn the same way, from 50 m of relief within 9 km on, with gentler slopes
 (`HILLS` and `GENTLE`). Only their small streams get steeper (`BROOK`): with the larger ones
 the land rose by 300 m, valley after valley. `geology::hills` and a wide noise make them

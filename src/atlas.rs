@@ -2,8 +2,8 @@
 
 use crate::beds::Export;
 use crate::biomes::{
-    COLD_DESERT, FLOODED_GRASSLAND, HOT_DESERT, Place, SALT_FLAT, SAND_SEA, SAVANNA, SEMI_DESERT,
-    oases, shore,
+    COLD_DESERT, DRY_SCRUB, FLOODED_GRASSLAND, HOT_DESERT, Place, SALT_FLAT, SAND_SEA, SAVANNA,
+    SEMI_DESERT, oases, shore,
 };
 use crate::dunes::{self, Desert, Sands};
 use crate::flood::basins;
@@ -369,7 +369,7 @@ impl Atlas {
             }
             *v = wonders::biome(*v, lagoons.part[c]);
             let (x, y) = g.place(c);
-            if [HOT_DESERT, SEMI_DESERT, SALT_FLAT].contains(v)
+            if [HOT_DESERT, SEMI_DESERT, DRY_SCRUB, SALT_FLAT].contains(v)
                 && hollows.grassy(x, y, *v == SALT_FLAT)
             {
                 *v = SAVANNA;
