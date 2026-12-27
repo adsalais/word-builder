@@ -4,6 +4,7 @@
 //! They are made when the epochs are over, before the last waters run. The rain then
 //! fills them on both maps, as it fills any other hollow. Metres.
 
+use crate::craters::{CONE, Crater, DEPTH, RIM, TALL};
 use crate::fourier::blur;
 use crate::geology::{SHIELD, VOLCANIC};
 use crate::grid::{Grid, each, ramp};
@@ -19,19 +20,15 @@ use crate::wonders::{CRATER, INLAND_DELTA, RING_LAKE, Verdict};
 use crate::world::YEAR;
 use std::f64::consts::PI;
 
-/// Radius of the crater at its rim, way down from the rim to the floor, and way over
-/// which the cone falls outside.
-const RIM: f64 = 10500.0;
-const WALL: f64 = 1900.0;
-const CONE: f64 = 13000.0;
-/// Height of the rim over the country, and depth of the floor under the rim.
-const TALL: f64 = 340.0;
-const DEPTH: f64 = 610.0;
-
-/// Outer and inner edge of the ring lake, and its depth.
+/// Edge of the ring lake, the middle of its ring, and half the width of it.
 const OUTER: f64 = 14000.0;
-const INNER: f64 = 9200.0;
+const MIDDLE: f64 = 12000.0;
+const HALF: f64 = 1350.0;
+/// Depth of the ring, and way over which its banks go back to the country.
 const RING: f64 = 150.0;
+const SHORE: f64 = 4200.0;
+/// Longest valley that the lake drowns.
+const ARM: f64 = 13000.0;
 
 /// Half the angle at which the river spreads, and way over which the ground around
 /// the trough goes back to its own height.
@@ -40,12 +37,41 @@ const BANKS: f64 = 8000.0;
 
 #[derive(Clone)]
 enum Shape {
-    /// `floor` is its height, `lake` the place of the deepest part.
-    Crater { floor: f64, lake: [f64; 2] },
-    /// `level` is the height of the lowest way out.
-    Ring { level: f64, peak: [f64; 2] },
+    /// `country` is the height of the land around.
+    Crater { country: f64, crater: Crater },
+    /// `level` is the height of the lowest way out. The lake fills the lower ends of the
+    /// valleys around it, and one that leads into the island.
+    Ring {
+        level: f64,
+        peak: [f64; 2],
+        arms: Vec<Arm>,
+    },
     /// `turn` is where the river flows, from the east to the north.
     Fan { level: f64, turn: f64 },
+}
+
+/// A valley under the ring lake, from its mouth up, and half the width of the mouth.
+#[derive(Clone)]
+struct Arm {
+    path: Vec<[f64; 2]>,
+    half: f64,
+}
+
+impl Arm {
+    /// Way from its shore, positive in the water. No narrower than `least`.
+    fn within(&self, x: f64, y: f64, least: f64) -> f64 {
+        let count = (self.path.len() - 1) as f64;
+        let part = |(k, ends): (usize, &[[f64; 2]])| {
+            let ([ax, ay], [bx, by]) = (ends[0], ends[1]);
+            let (dx, dy) = (bx - ax, by - ay);
+            let t = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy).max(1.0);
+            let t = t.clamp(0.0, 1.0);
+            let half = self.half * (1.0 - 0.68 * (k as f64 + t) / count);
+            half.max(least) - (x - ax - t * dx).hypot(y - ay - t * dy)
+        };
+        let parts = self.path.windows(2).enumerate().map(part);
+        parts.fold(f64::NEG_INFINITY, f64::max)
+    }
 }
 
 /// What a hollow makes of a place.
@@ -69,6 +95,8 @@ pub struct Hollow {
     pub area: f64,
     shape: Shape,
     bend: [Noise; 3],
+    /// Bays and islands of the ring lake, along the way that the ice went.
+    streaks: [Noise; 3],
 }
 
 #[derive(Clone, Default)]
@@ -126,78 +154,121 @@ impl Hollow {
         )
     }
 
-    /// Way from the middle of the ring lake, bent as its shores are.
-    fn way(&self, x: f64, y: f64) -> f64 {
-        let far = (x - self.at[0]).hypot(y - self.at[1]);
-        far * (1.0 + 0.07 * self.bend[0].at(x, y) + 0.035 * self.bend[1].at(x, y))
+    /// Way from the shore of the ring lake, positive in the water, and whether the place is
+    /// on the side of the island. No valley is narrower than `least` on each side.
+    fn water(&self, x: f64, y: f64, arms: &[Arm], least: f64) -> (f64, bool) {
+        let (dx, dy) = (x - self.at[0], y - self.at[1]);
+        let far = dx.hypot(dy);
+        if far > OUTER + ARM + SHORE {
+            return (f64::NEG_INFINITY, false);
+        }
+        let [wide, small] = [0, 1].map(|k| self.bend[k].at(x, y));
+        let far = far * (1.0 + 0.05 * wide + 0.02 * small);
+        // Wider on one side than on the other.
+        let side = self.bend[2].at(self.at[0] + 1.2 * dx, self.at[1] + 1.2 * dy);
+        let half = (HALF * (1.0 + 0.8 * side)).max(850.0).max(least);
+        let ring = half - (far - MIDDLE).abs();
+        let bent = [x + 500.0 * small, y + 500.0 * wide];
+        let arm = arms.iter().map(|a| a.within(bent[0], bent[1], least));
+        let arm = arm.fold(f64::NEG_INFINITY, f64::max);
+        // The ice came from the north, and left long capes and bays.
+        let [long, short] = [0, 1].map(|k| self.streaks[k].at(x, 0.32 * y));
+        let ragged = if ring > arm { 1.0 } else { 0.3 };
+        let ragged = ragged * (900.0 * long + 500.0 * short);
+        // Nothing closes the ring, nor the mouth of a valley.
+        let open = (ring - 450.0).max(arm - 150.0);
+        ((ring.max(arm) + ragged).max(open), far < MIDDLE)
     }
 
-    /// `z` is the height of a place before, `base` that of the country around it.
-    fn make(&self, x: f64, y: f64, z: f64, base: f64) -> Option<Made> {
+    /// Whether the ring lake covers most of a cell of side `h`.
+    fn drowns(&self, x: f64, y: f64, h: f64) -> bool {
+        let Shape::Ring { arms, .. } = &self.shape else {
+            return false;
+        };
+        self.water(x, y, arms, 0.55 * h).0 > -0.5 * h
+    }
+
+    /// `z` is the height of a place before, `base` that of the country around it, and `h`
+    /// the side of a cell.
+    fn make(&self, x: f64, y: f64, z: f64, base: f64, h: f64) -> Option<Made> {
         let far = (x - self.at[0]).hypot(y - self.at[1]);
         let [wide, small, high] = [0, 1, 2].map(|k| self.bend[k].at(x, y));
         match self.shape {
-            Shape::Crater { floor, lake } => {
-                if far > 1.4 * (RIM + CONE) {
+            Shape::Crater {
+                country,
+                ref crater,
+            } => {
+                if far > crater.reach() {
                     return None;
                 }
-                let far = far * (1.0 + 0.11 * wide + 0.045 * small);
-                let top = 0.5 * (base + floor + DEPTH - TALL) + TALL * (1.0 + 0.3 * high);
-                if far > RIM {
-                    let near = (1.0 - (far - RIM) / CONE).max(0.0).powf(1.9);
+                let far = crater.far(x, y);
+                let height = country + crater.height(x, y);
+                if far > 1.0 {
                     // The lava has buried the small relief close to the rim.
-                    let height = z + near * (top - z).max(0.0);
+                    let near = crater.near(far);
+                    let top = country + (height - country) / near.max(1e-6);
                     return (near > 0.0).then_some(Made {
-                        height,
+                        height: z + near * (top - z),
                         part: near,
                         soil: None,
                     });
                 }
-                let way = (x - lake[0]).hypot(y - lake[1]);
-                // The floor falls gently to a small lake.
-                let bowl = 7.0 * ramp((2500.0 - way) / 1500.0);
-                let ground = floor + 38.0 * ramp(way / (1.5 * RIM)) + 3.0 * small - bowl;
-                let down = ((RIM - far) / WALL).min(1.0);
-                // Steepest under the rim, with rubble at the foot.
-                let down = 1.0 - (1.0 - down).powf(1.8);
+                let flat = ramp((height - country - TALL + DEPTH - 75.0) / 40.0);
                 Some(Made {
-                    height: top + down * (ground - top),
+                    height,
                     part: 1.0,
-                    soil: Some(14.0 * ramp((down - 0.9) / 0.1)),
+                    soil: Some(14.0 * (1.0 - flat)),
                 })
             }
-            Shape::Ring { level, peak } => {
-                if far > 1.5 * OUTER {
-                    return None;
-                }
-                let far = self.way(x, y);
-                if far > OUTER {
-                    // The ice has worn the banks back.
-                    let most = level + 6.0 + 0.16 * (far - OUTER);
-                    return (z > most).then_some(Made {
-                        height: most + 0.35 * (z - most) * ramp((far - OUTER) / 4000.0),
-                        part: 0.0,
-                        soil: None,
-                    });
-                }
-                if far > INNER {
-                    let across = (far - INNER) / (OUTER - INNER);
-                    let deep = (4.0 * across * (1.0 - across)).powf(0.7);
+            Shape::Ring {
+                level,
+                peak,
+                ref arms,
+            } => {
+                let (inside, island) = self.water(x, y, arms, 0.55 * h);
+                if inside > 0.0 {
+                    let isle = self.streaks[2].at(x, 0.45 * y);
+                    let deep = 12.0 + (RING + 35.0 * high) * ramp(inside / 1300.0);
+                    let isle = ramp((isle - 0.36) / 0.12)
+                        * ramp((1400.0 - inside) / 500.0)
+                        // Water runs along both shores, or an island would close the ring.
+                        * ramp((inside - f64::max(350.0, 1.1 * h)) / 250.0)
+                        * ramp((900.0 - (far - MIDDLE).abs()) / 300.0);
                     return Some(Made {
-                        height: level + 4.0 - (RING + 35.0 * high) * deep,
+                        height: level + 4.0 - deep + isle * (deep + 16.0),
                         part: 1.0,
                         soil: Some(6.0),
                     });
                 }
-                // The ground sprang back in the middle, higher on one side.
-                let way = (x - peak[0]).hypot(y - peak[1]) / 3600.0;
-                let shore = ramp((INNER - far) / 2600.0);
-                let hill = 50.0 + 0.5 * (z - base) + 55.0 * wide + 25.0 * small;
-                let hill = hill.max(18.0) + 270.0 * (-way * way).exp();
-                Some(Made {
-                    height: level + 4.0 + shore * hill,
-                    part: 1.0,
-                    soil: Some(2.0),
+                let shore = -inside;
+                if island {
+                    // The ground sprang back in the middle, higher on one side.
+                    let way = (x - peak[0]).hypot(y - peak[1]) / 3600.0;
+                    let hill = 45.0 + 0.6 * (z - base) + 45.0 * wide + 25.0 * small;
+                    let hill = hill.max(14.0) + 290.0 * (-way * way).exp();
+                    return Some(Made {
+                        height: level + 4.0 + ramp((shore + 250.0) / 2600.0) * hill,
+                        part: 1.0,
+                        soil: Some(2.0),
+                    });
+                }
+                if shore > SHORE {
+                    return None;
+                }
+                // The ice has worn the banks back. Nothing lower lets the water out.
+                let most = level + 6.0 + 0.2 * shore;
+                let keep = 0.3 + 0.7 * ramp(shore / SHORE);
+                let height = if z > most {
+                    most + keep * (z - most)
+                } else {
+                    z
+                };
+                let height = height.max(level + 3.0 * ramp((1800.0 - shore) / 600.0));
+                let near = shore < 1800.0 || height < z;
+                (near && height != z).then_some(Made {
+                    height,
+                    part: 0.0,
+                    soil: None,
                 })
             }
             Shape::Fan { level, turn } => {
@@ -227,9 +298,10 @@ impl Hollow {
 
     /// Rock of a place `z` metres high that belongs to the wonder.
     fn rock(&self, z: f64) -> Option<u8> {
-        let Shape::Crater { floor, .. } = self.shape else {
+        let Shape::Crater { country, .. } = self.shape else {
             return None;
         };
+        let floor = country + TALL - DEPTH;
         // Flows of lava, with ash between them.
         Some(match (z - floor).rem_euclid(170.0) {
             v if v < 90.0 => BASALT,
@@ -250,6 +322,8 @@ struct Fields<'a> {
     shield: Vec<f64>,
     river: Vec<f64>,
     lakes: Vec<f64>,
+    /// Way to the sea in metres.
+    coast: Vec<f64>,
 }
 
 type Fits = Vec<(&'static str, f64)>;
@@ -277,6 +351,7 @@ impl<'a> Fields<'a> {
             shield: wide(&|c| is(!sea[c] && scene.kind[c] == SHIELD), 9000.0),
             river: highest(&river, grid.cols, (13000.0 / grid.h) as usize),
             lakes: wide(&|c| is(flow.routes.lake[c]), 10000.0),
+            coast: grid.way_to(|c| sea[c]),
             base,
             scene,
         }
@@ -301,7 +376,8 @@ impl<'a> Fields<'a> {
                 ramp((wet - 0.34) / 0.14) * ramp((0.84 - wet) / 0.2),
             ),
             ("height", ramp((self.base[c] - 150.0) / 250.0)),
-            ("even ground", self.even(c, 170.0)),
+            ("even ground", self.even(c, 130.0)),
+            ("no other lake", ramp(1.0 - self.lakes[c] / 0.12)),
             ("no large river", ramp((60.0 - self.river[c]) / 45.0)),
             ("inland", ramp((self.land[c] - 0.93) / 0.06)),
             ("room", ramp(1.0 - 5.0 * self.busy[c])),
@@ -393,6 +469,79 @@ impl<'a> Fields<'a> {
             .filter(move |v| v.1 < reach)
     }
 
+    /// The valleys that the ring lake drowns: from its shore up the lowest ways, apart from
+    /// each other, and one into the island.
+    fn arms(&self, [x, y]: [f64; 2], level: f64) -> Vec<Arm> {
+        const COUNT: usize = 8;
+        const TRIES: usize = 48;
+        /// Least angle between two of them, and length of a step.
+        const APART: f64 = 0.5;
+        const STEP: f64 = 700.0;
+        let Scene { seed, grid, z, .. } = *self.scene;
+        let height = |[x, y]: [f64; 2]| {
+            let at = [x, y].map(|v| v / grid.h + grid.pad as f64);
+            grid.between(|k| [z[k]], (at[0], at[1]))[0]
+        };
+        let toward =
+            |[x, y]: [f64; 2], way: f64, turn: f64| [x + way * turn.cos(), y + way * turn.sin()];
+        let mut random = Random::new(&[seed, 355]);
+        let mut found = Vec::new();
+        for k in 0..TRIES {
+            let out = 2.0 * PI * (k as f64 + random.unit()) / TRIES as f64;
+            let long = random.uniform(0.35, 1.0) * ARM;
+            let mut path = vec![toward([x, y], MIDDLE, out)];
+            let (mut at, mut turn) = (toward([x, y], MIDDLE + HALF, out), out);
+            let mut sum = 0.0;
+            while (path.len() as f64) * STEP < long {
+                // The land must hold the water, beside the valley too.
+                let around = (0..8).map(|k| toward(at, 2200.0, k as f64 * PI / 4.0));
+                if path.len() > 1 && around.map(height).fold(f64::INFINITY, f64::min) < level + 6.0
+                {
+                    break;
+                }
+                path.push(at);
+                sum += (height(at) - level).max(0.0);
+                let ways = (-2..=2).map(|k| {
+                    let next = turn + 0.28 * k as f64;
+                    let off = (next - out).sin().abs() + ((next - out).cos() < 0.3) as u8 as f64;
+                    (height(toward(at, 2.0 * STEP, next)) + 60.0 * off, next)
+                });
+                turn = ways.min_by(|a, b| a.0.total_cmp(&b.0)).expect("five").1;
+                at = toward(at, STEP, turn);
+            }
+            if path.len() > 4 {
+                // Long ones in low ground first.
+                let rank = sum / path.len() as f64 - 12.0 * path.len() as f64;
+                let half = random.uniform(420.0, 720.0);
+                found.push((rank, out, Arm { path, half }));
+            }
+        }
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut kept: Vec<(f64, Arm)> = Vec::new();
+        for (_, out, arm) in found {
+            let clear = |v: &(f64, Arm)| (v.0 - out).cos() < APART.cos();
+            if kept.len() < COUNT && kept.iter().all(clear) {
+                kept.push((out, arm));
+            }
+        }
+        let mut arms: Vec<Arm> = kept.into_iter().map(|v| v.1).collect();
+        let (first, side) = (random.uniform(0.0, 2.0 * PI), random.uniform(-1.0, 1.0));
+        let bay = [
+            (1.0, 0.0),
+            (0.82, 0.03),
+            (0.66, 0.15),
+            (0.55, 0.42),
+            (0.52, 0.8),
+        ];
+        let bay =
+            bay.map(|(far, turn)| toward([x, y], far * MIDDLE, first + f64::copysign(turn, side)));
+        arms.push(Arm {
+            path: bay.into(),
+            half: 900.0,
+        });
+        arms
+    }
+
     /// The river that would spread best, with its fan.
     fn fan(&self, free: impl Fn(usize) -> bool) -> Option<(Fits, Hollow)> {
         let Scene {
@@ -409,7 +558,7 @@ impl<'a> Fields<'a> {
         const SHORT: f64 = 17000.0;
         const LONG: f64 = 38000.0;
         let routes = &flow.routes;
-        let bend = bends(seed, INLAND_DELTA);
+        let (bend, streaks) = (bends(seed, INLAND_DELTA), streaks(seed));
         let luck = Noise::new(seed, 342, 60000.0);
         let judge = |c: usize| {
             let (x, y) = grid.place(c);
@@ -442,6 +591,7 @@ impl<'a> Fields<'a> {
                 area: 0.0,
                 shape: Shape::Fan { level: 0.0, turn },
                 bend: bend.clone(),
+                streaks: streaks.clone(),
             };
             let inside: Vec<usize> = self
                 .around([x, y], radius)
@@ -459,17 +609,18 @@ impl<'a> Fields<'a> {
             let off = mean(&|c| (z[c] - level).powi(2)).sqrt();
             let bad = mean(&|c| (routes.sea[c] || taken[c] || routes.depth[c] > 25.0) as u8 as f64);
             let wet = mean(&|c| self.wet(c));
+            let coast = mean(&|c| self.coast[c]);
             hollow.shape = Shape::Fan { level, turn };
             hollow.area = count * grid.h * grid.h / 1e6;
             let fits = vec![
                 ("river", ramp((wish / SHORT - 0.55) / 0.45)),
                 (
-                    "dry air",
-                    ramp((0.47 - wet) / 0.2) * ramp((wet - 0.06) / 0.08),
+                    "desert around",
+                    ramp((0.42 - wet) / 0.16) * ramp((wet - 0.02) / 0.05),
                 ),
-                ("warmth", ramp((temp[c] - 13.0) / 5.0)),
+                ("warmth", ramp((temp[c] - 9.0) / 5.0)),
                 ("flat ground", 1.0 / (1.0 + (off / 65.0).powi(2))),
-                ("inland", ramp((self.land[c] - 0.7) / 0.2)),
+                ("far from the sea", ramp((coast - 45000.0) / 55000.0)),
                 ("height", ramp((middle - 5.0) / 12.0)),
                 ("room", ramp(1.0 - 6.0 * bad)),
             ];
@@ -477,7 +628,7 @@ impl<'a> Fields<'a> {
         };
         grid.core()
             .filter(|&c| !routes.sea[c] && !routes.lake[c] && free(c))
-            .filter(|&c| flow.q[c] > 9.0 * YEAR && self.wet(c) < 0.8 && temp[c] > 10.0)
+            .filter(|&c| flow.q[c] > 9.0 * YEAR && self.wet(c) < 0.8 && temp[c] > 9.0)
             .filter_map(judge)
             .max_by(|a, b| {
                 let rank =
@@ -490,6 +641,10 @@ impl<'a> Fields<'a> {
 fn bends(seed: u64, kind: u8) -> [Noise; 3] {
     [(343, 9000.0), (344, 2800.0), (345, 14000.0)]
         .map(|(key, w)| Noise::new(seed ^ (kind as u64) << 8, key, w))
+}
+
+fn streaks(seed: u64) -> [Noise; 3] {
+    [(347, 1900.0), (348, 800.0), (349, 1500.0)].map(|(key, w)| Noise::new(seed, key, w))
 }
 
 impl Hollows {
@@ -518,21 +673,24 @@ impl Hollows {
             let at = [x, y];
             let turn = Noise::new(seed ^ kind as u64, 346, 1000.0).at(x, y) * 3.0 * PI;
             let aside = |way: f64| [x + way * turn.cos(), y + way * turn.sin()];
-            let (radius, shape) = if kind == CRATER {
-                let ring = fields.around(at, RIM).map(|v| fields.base[v.0]);
+            let (radius, shape) = if let Some(crater) = Crater::new(seed, kind, at) {
+                let ring = fields
+                    .around(at, 1.5 * RIM)
+                    .filter(|v| v.1 > 0.6 * RIM)
+                    .map(|v| fields.base[v.0]);
                 let (sum, count) = ring.fold((0.0, 0.0), |s, v| (s.0 + v, s.1 + 1.0));
-                let floor = sum / f64::max(count, 1.0) + TALL - DEPTH;
-                let lake = aside(0.4 * RIM);
-                (RIM, Shape::Crater { floor, lake })
+                let country = sum / f64::max(count, 1.0);
+                (RIM, Shape::Crater { country, crater })
             } else {
                 // Every way out stands higher than the lake, but the lowest.
-                let banks = fields.around(at, 1.2 * OUTER);
+                let banks = fields.around(at, 1.15 * OUTER);
                 let level = banks
-                    .filter(|v| v.1 > OUTER)
+                    .filter(|v| v.1 > 0.95 * OUTER)
                     .map(|v| z[v.0] + scene.flow.routes.depth[v.0])
                     .fold(f64::INFINITY, f64::min);
-                let peak = aside(0.28 * INNER);
-                (OUTER, Shape::Ring { level, peak })
+                let peak = aside(0.24 * MIDDLE);
+                let arms = fields.arms(at, level);
+                (OUTER, Shape::Ring { level, peak, arms })
             };
             Hollow {
                 kind,
@@ -541,13 +699,14 @@ impl Hollows {
                 area: PI * radius * radius / 1e6,
                 shape,
                 bend: bends(seed, kind),
+                streaks: streaks(seed),
             }
         };
         let ring = |c: usize| {
             let mut fits = fields.ring(c);
             // Costly, so only where the rest is right.
             let water = if score(&fits) > 0.05 {
-                ramp((fields.fed(c, OUTER, INNER, true) - 0.9) / 0.8)
+                ramp((fields.fed(c, OUTER, MIDDLE - 2.0 * HALF, true) - 0.9) / 0.8)
             } else {
                 0.0
             };
@@ -565,7 +724,7 @@ impl Hollows {
                 0.0
             };
             // The lake covers this share of the floor. The rest is for the grass.
-            let small = ramp((share - 0.01) / 0.03) * ramp((0.24 - share) / 0.1);
+            let small = ramp((share - 0.01) / 0.03) * ramp((0.17 - share) / 0.09);
             fits.push(("small lake", small));
             fits
         };
@@ -583,7 +742,7 @@ impl Hollows {
         out.base = fields.base;
         let made = each(grid.cells(), |c| {
             let (x, y) = grid.place(c);
-            out.at(x, y, z[c], out.base[c]).unwrap_or(Made {
+            out.at([x, y], z[c], out.base[c], grid.h).unwrap_or(Made {
                 height: z[c],
                 ..Made::default()
             })
@@ -604,20 +763,30 @@ impl Hollows {
         }
     }
 
-    fn at(&self, x: f64, y: f64, z: f64, base: f64) -> Option<Made> {
-        self.list.iter().find_map(|h| h.make(x, y, z, base))
+    fn at(&self, [x, y]: [f64; 2], z: f64, base: f64, h: f64) -> Option<Made> {
+        self.list.iter().find_map(|v| v.make(x, y, z, base, h))
     }
 
-    /// Height of a place of the fine relief, from `z` without the wonders. `at` is
-    /// the place in cells of the simulation.
-    pub fn fine(&self, from: &Grid, at: (f64, f64), z: f64) -> f64 {
+    /// Height of a cell of the fine relief, `h` metres wide, from `z` without the wonders.
+    /// `at` is the place in cells of the simulation that it reads, and `own` its own in
+    /// metres, where the finest cells look for the craters.
+    pub fn fine(&self, from: &Grid, at: (f64, f64), own: (f64, f64), h: f64, z: f64) -> f64 {
         let [x, y] = [at.0, at.1].map(|v| (v - from.pad as f64) * from.h);
-        let near = |h: &Hollow| (h.at[0] - x).hypot(h.at[1] - y) < 2.0 * h.radius + 2.0 * CONE;
-        if !self.list.iter().any(near) {
+        let near = |v: &&Hollow| {
+            (v.at[0] - x).hypot(v.at[1] - y) < 2.0 * v.radius + f64::max(2.0 * CONE, ARM)
+        };
+        let Some(hollow) = self.list.iter().find(near) else {
             return z;
-        }
+        };
+        let (x, y) = if hollow.kind == CRATER { own } else { (x, y) };
         let [base] = from.between(|k| [self.base[k]], at);
-        self.at(x, y, z, base).map_or(z, |m| m.height)
+        hollow.make(x, y, z, base, h).map_or(z, |m| m.height)
+    }
+
+    /// Whether the ring lake covers a cell of the simulation, or one beside it.
+    pub fn drowns(&self, grid: &Grid, c: usize) -> bool {
+        let (x, y) = grid.place(c);
+        self.list.iter().any(|v| v.drowns(x, y, grid.h))
     }
 
     /// Whether a cell of the simulation belongs to one of the wonders.
@@ -629,9 +798,10 @@ impl Hollows {
     /// feeds the grass. A crust of `salt` only holds close to the lake.
     pub fn grassy(&self, x: f64, y: f64, salt: bool) -> bool {
         self.list.iter().any(|h| {
-            let Shape::Crater { lake, .. } = h.shape else {
+            let Shape::Crater { crater, .. } = &h.shape else {
                 return false;
             };
+            let lake = crater.lake;
             let crust = (lake[0] - x).hypot(lake[1] - y) < 3100.0 + 500.0 * h.bend[1].at(x, y);
             (h.at[0] - x).hypot(h.at[1] - y) < 0.95 * RIM && !(salt && crust)
         })
@@ -640,13 +810,28 @@ impl Hollows {
     /// Whether a place in metres belongs to the ring lake or to its banks, which no
     /// glacier has cut since.
     pub fn banks(&self, (x, y): (f64, f64)) -> bool {
-        let near = |h: &Hollow| (h.at[0] - x).hypot(h.at[1] - y) < 1.35 * OUTER;
+        let near = |h: &Hollow| (h.at[0] - x).hypot(h.at[1] - y) < OUTER + ARM;
         self.list.iter().any(|h| h.kind == RING_LAKE && near(h))
     }
 
-    /// The hard sill that holds the ring lake: cells of the fine relief lower than
-    /// its surface, on the banks. The rivers would cut it and empty the lake.
-    pub(crate) fn sill(
+    /// Whether a cell of the fine relief lies on the banks or the island of the ring lake, or
+    /// on the cone of the giant crater, where no other water stands. `place` is where it reads the simulation.
+    pub(crate) fn dry(&self, [x, y]: [f64; 2]) -> bool {
+        self.list.iter().any(|v| match &v.shape {
+            Shape::Ring { arms, .. } => {
+                let (inside, _) = v.water(x, y, arms, 0.0);
+                (-SHORE..=0.0).contains(&inside)
+            }
+            Shape::Crater { crater, .. } => (0.97..1.7).contains(&crater.far(x, y)),
+            _ => false,
+        })
+    }
+
+    /// What erosion must not wear, as cells of the fine relief with their height: the young
+    /// walls of the giant crater, the shores of the ring lake, and the hard sill that holds
+    /// it, which the rivers would cut to empty the lake. `place` is where a cell reads the
+    /// simulation.
+    pub(crate) fn renew(
         &self,
         grid: &Grid,
         place: impl Fn(usize) -> [f64; 2] + Sync,
@@ -654,18 +839,30 @@ impl Hollows {
     ) -> Vec<(u32, f64)> {
         let mut out = Vec::new();
         for hollow in &self.list {
-            let Shape::Ring { level, .. } = hollow.shape else {
-                continue;
-            };
-            let low = (0..z.len()).filter(|&c| {
+            let new = |c: usize| {
                 let (x, y) = grid.place(c);
-                let near = (x - hollow.at[0]).hypot(y - hollow.at[1]) < 1.4 * OUTER;
-                near && z[c] < level && {
-                    let [x, y] = place(c);
-                    (OUTER..OUTER + 1100.0).contains(&hollow.way(x, y))
+                let far = (x - hollow.at[0]).hypot(y - hollow.at[1]);
+                match &hollow.shape {
+                    Shape::Crater { country, crater } if far < 1.6 * RIM => {
+                        let fresh = crater.fresh(x, y);
+                        let new = country + crater.mean(grid.h, x, y);
+                        (fresh > 0.0).then_some(z[c] + fresh * (new - z[c]))
+                    }
+                    Shape::Ring { level, arms, .. } if far < OUTER + ARM + SHORE => {
+                        let [x, y] = place(c);
+                        let (inside, island) = hollow.water(x, y, arms, 0.0);
+                        if inside > 0.0 {
+                            hollow.make(x, y, z[c], z[c], 0.0).map(|m| m.height)
+                        } else {
+                            (inside > -1400.0 && !island && z[c] < level + 3.0)
+                                .then_some(level + 3.0)
+                        }
+                    }
+                    _ => None,
                 }
-            });
-            out.extend(low.map(|c| (c as u32, level)));
+            };
+            let all = each(z.len(), new).into_iter().enumerate();
+            out.extend(all.filter_map(|(c, new)| Some((c as u32, new?))));
         }
         out
     }
@@ -905,7 +1102,7 @@ mod tests {
             lat: &vec![lat; n],
             temp: &vec![temp; n],
             rain: &vec![rain; n],
-            loss: &vec![if temp > 15.0 { 1.3 } else { 0.1 }; n],
+            loss: &vec![if temp > 15.0 { 2.0 } else { 0.1 }; n],
             kind: &vec![kind; n],
             ice: &vec![0.0; n],
             taken: &vec![false; n],
@@ -926,13 +1123,15 @@ mod tests {
         // Water all around, and land in the middle.
         for k in 0..36 {
             let angle = k as f64 * PI / 18.0;
-            let far = 0.5 * (INNER + OUTER);
-            let (x, y) = (
-                ring.at[0] + far * angle.cos(),
-                ring.at[1] + far * angle.sin(),
-            );
-            let c = (y / GRID.h) as usize * GRID.cols + (x / GRID.h) as usize;
-            assert!(flow.routes.depth[c] > 20.0, "dry at {k}");
+            // Its shores wind.
+            let depth = |far: f64| {
+                let x = ring.at[0] + far * angle.cos();
+                let y = ring.at[1] + far * angle.sin();
+                flow.routes.depth[(y / GRID.h) as usize * GRID.cols + (x / GRID.h) as usize]
+            };
+            let most = (-4..=4).map(|step| depth(MIDDLE + 500.0 * step as f64));
+            let most = most.fold(0.0, f64::max);
+            assert!(most > 8.0, "{most} m at {k}");
         }
         let middle = (ring.at[1] / GRID.h) as usize * GRID.cols + (ring.at[0] / GRID.h) as usize;
         assert!(!flow.routes.lake[middle]);
@@ -968,6 +1167,7 @@ mod tests {
                 turn: 1.0,
             },
             bend: bends(3, INLAND_DELTA),
+            streaks: streaks(3),
         };
         let all = channels(3, &hollow, 1.0, 30.0);
         let far = |at: &[f64; 2]| (at[0] - 50000.0).hypot(at[1] - 50000.0);

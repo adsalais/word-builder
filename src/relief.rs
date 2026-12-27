@@ -228,6 +228,10 @@ impl Relief {
             hollow[c] = true;
         }
         let still = each(from.cells(), |c| still[c] && hollow[c]);
+        // The arms of the ring lake are narrower than the cells of the simulation.
+        for c in (0..from.cells()).filter(|&c| world.hollows.drowns(from, c)) {
+            hollow[c] = true;
+        }
         let mut bed = beds(&lens, above, &waters.flow, &still);
 
         // Small relief is as rough as the land around it. Plains stay flat.
@@ -246,13 +250,15 @@ impl Relief {
         let hollows = &world.hollows;
         let start = each(n, |c| {
             let at = lens.at(c);
-            let (x, y) = grid.place(c);
+            let own = grid.place(c);
+            let (x, y) = own;
             let z = spline(from, above, at);
             // The wonders of the simulation have sharper edges than its cells.
             let z = if hollows.list.is_empty() {
                 z
             } else {
-                hollows.fine(from, at, z - spline(from, &hollows.change, at))
+                let old = z - spline(from, &hollows.change, at);
+                hollows.fine(from, at, own, grid.h, old)
             };
             let rough = from.between(|k| [rough[k]], at)[0];
             let small: f64 = hills.iter().map(|(w, g)| 0.042 * w * g.at(x, y)).sum();
@@ -283,7 +289,7 @@ impl Relief {
         drop(cut);
         // Cell of the simulation around each fine cell.
         let near = each(n, |c| lens.cell(lens.at(c)) as u32);
-        let hollow = each(n, |c| {
+        let mut hollow = each(n, |c| {
             let k = near[c] as usize;
             hollow[k] || from.sides(k).any(|(_, k)| hollow[k])
         });
@@ -470,8 +476,6 @@ impl Relief {
             stand(&mut z, &mut stock, &mut first, tall);
             let river = |c: usize| bed[c].is_finite();
             let place = |c: usize| lens.metres(c);
-            let sill = hollows.sill(&grid, place, &z);
-            stand(&mut z, &mut stock, &mut first, sill);
             let valley = life.valley.carve(from, &grid, place, &z, &area, river);
             for &(c, _) in &valley {
                 tower[c as usize] = true;
@@ -505,6 +509,11 @@ impl Relief {
                     level_hollows(&grid, &hollow, &mut z, &mut stock, &bed);
                 }
             }
+            // Erosion has worn the young craters, and may have cut the banks of the ring lake.
+            let new = hollows.renew(&grid, place, &z);
+            stand(&mut z, &mut stock, &mut first, new);
+            update(&mut hollow, |c, v| *v = *v && !hollows.dry(place(c)));
+            level_hollows(&grid, &hollow, &mut z, &mut stock, &bed);
             let new = life.meteor.dig(&grid, &z);
             stand(&mut z, &mut stock, &mut first, new);
         }
@@ -524,11 +533,12 @@ impl Relief {
             }
         }
         // Mud fills the ponds, or dry basins would be speckled with them. The second
-        // time, those that the first left in the deepest spots.
+        // time, those that the first left in the deepest spots. Around the meteor crater, all.
         for _ in 0..2 {
             let routes = run_off(world, &lens, &waters.climate, &z, &near).routes;
             for pond in basins(&grid, &routes.lake) {
-                if pond.len() as f64 * grid.h * grid.h < POND {
+                let dry = |c: &usize| life.meteor.dry(lens.metres(*c));
+                if pond.len() as f64 * grid.h * grid.h < POND || pond.iter().all(dry) {
                     for c in pond {
                         stock[c] += routes.depth[c];
                         z[c] += routes.depth[c];

@@ -8,6 +8,7 @@
 //! hold together regions that never see each other.
 
 use crate::atlas::{Layer, Values, load};
+use crate::craters::Crater;
 use crate::gpu::Gpu;
 use crate::grid::{Grid, ramp};
 use crate::noise::Noise;
@@ -59,6 +60,88 @@ pub struct Land {
     hills: Vec<(f64, Noise)>,
     pub(crate) bends: [Noise; 2],
     shore: Noise,
+    young: Vec<Young>,
+}
+
+/// A crater whose walls are steeper than the cells of the atlas can tell.
+struct Young {
+    crater: Crater,
+    /// The atlas without the crater, on `wide` cells on a side from the cell `first` (east,
+    /// north).
+    rest: Vec<f64>,
+    first: [isize; 2],
+    wide: usize,
+}
+
+impl Young {
+    fn new(crater: Crater, grid: &Grid, z: &[f32]) -> Self {
+        let reach = (crater.reach() / grid.h) as isize + 4;
+        let first = crater.at.map(|v| (v / grid.h) as isize - reach);
+        let wide = 2 * reach as usize + 1;
+        let rest = (0..wide * wide).into_par_iter().map(|k| {
+            let (j, i) = (
+                first[0] + (k % wide) as isize,
+                first[1] + (k / wide) as isize,
+            );
+            let c = inside(i, grid.rows) * grid.cols + inside(j, grid.cols);
+            let (x, y) = ((j as f64 + 0.5) * grid.h, (i as f64 + 0.5) * grid.h);
+            z[c] as f64 - crater.mean(grid.h, x, y)
+        });
+        Young {
+            rest: rest.collect(),
+            crater,
+            first,
+            wide,
+        }
+    }
+
+    /// Height of the ground with the true shape of the crater, on cells of side `h`.
+    fn height(&self, side: f64, x: f64, y: f64) -> f64 {
+        let last = self.wide as isize - 1;
+        let read = |i: isize, j: isize| {
+            let at = |k: isize, first: isize| (k - first).clamp(0, last) as usize;
+            self.rest[at(i, self.first[1]) * self.wide + at(j, self.first[0])]
+        };
+        spline(side, x, y, read) + self.crater.height(x, y) + self.crater.grain(x, y)
+    }
+}
+
+/// The index `k`, or the closest one in the map.
+fn inside(k: isize, n: usize) -> usize {
+    k.clamp(0, n as isize - 1) as usize
+}
+
+/// Height between cells `side` metres wide, smooth, and close to the values that `read`
+/// gives for a row and a column.
+fn spline(side: f64, x: f64, y: f64, read: impl Fn(isize, isize) -> f64) -> f64 {
+    let split = |v: f64| {
+        let v = v / side - 0.5;
+        let t = v - v.floor();
+        let s = 1.0 - t;
+        let shares = [
+            s * s * s / 6.0,
+            (4.0 - 6.0 * t * t + 3.0 * t * t * t) / 6.0,
+            (4.0 - 6.0 * s * s + 3.0 * s * s * s) / 6.0,
+            t * t * t / 6.0,
+        ];
+        (v.floor() as isize - 1, shares)
+    };
+    let ((j, across), (i, up)) = (split(x), split(y));
+    // The spline lowers the crests. Give the values what it takes from them.
+    let sharp = |i: isize, j: isize| {
+        let side = read(i - 1, j) + read(i + 1, j) + read(i, j - 1) + read(i, j + 1);
+        let corner =
+            read(i - 1, j - 1) + read(i + 1, j + 1) + read(i + 1, j - 1) + read(i - 1, j + 1);
+        let own = read(i, j);
+        2.0 * own - (16.0 * own + 4.0 * side + corner) / 36.0
+    };
+    let mut sum = 0.0;
+    for (a, up) in up.iter().enumerate() {
+        for (b, across) in across.iter().enumerate() {
+            sum += up * across * sharp(i + a as isize, j + b as isize);
+        }
+    }
+    sum
 }
 
 /// Square cells over a part of the world.
@@ -113,6 +196,7 @@ impl Land {
             "rain",
             "fine_sea",
             "fine_rock",
+            "wonders",
             "seed",
             "spacing",
             "fine_spacing",
@@ -128,6 +212,9 @@ impl Land {
         let [z, water, flow, soil, rain] = std::array::from_fn(|_| floats());
         let (Some(Values::Bool(sea)), Some(Values::U8(rock))) = (layers.next(), layers.next())
         else {
+            panic!("layer of another type");
+        };
+        let Some(Values::F64(wonders)) = layers.next() else {
             panic!("layer of another type");
         };
         let mut number = || match layers.next() {
@@ -147,13 +234,20 @@ impl Land {
             rain * rain / (rain + 0.8)
         };
         let runoff = rain.iter().map(left).collect();
-        Ok(Self::new(
+        let mut land = Self::new(
             seed as u64,
             grid(rows, cols, fine),
             (z, water, flow, soil),
             (sea, rock),
             (grid(tall, broad, spacing), runoff),
-        ))
+        );
+        for wonder in wonders.as_chunks::<4>().0 {
+            let at = [wonder[1], wonder[2]];
+            let crater = Crater::new(land.seed, wonder[0] as u8, at);
+            land.young
+                .extend(crater.map(|c| Young::new(c, &land.grid, &land.z)));
+        }
+        Ok(land)
     }
 
     fn new(
@@ -173,6 +267,7 @@ impl Land {
                 .into(),
             bends: [380, 381].map(|key| Noise::new(seed, key, 420.0)),
             shore: Noise::new(seed, 382, 180.0),
+            young: Vec::new(),
             grid,
             z,
             sea,
@@ -217,39 +312,9 @@ impl Land {
 
     /// Height between the cells of the atlas, smooth, and close to its values.
     fn height(&self, x: f64, y: f64) -> f64 {
-        let split = |v: f64| {
-            let v = v / self.grid.h - 0.5;
-            let t = v - v.floor();
-            let s = 1.0 - t;
-            let shares = [
-                s * s * s / 6.0,
-                (4.0 - 6.0 * t * t + 3.0 * t * t * t) / 6.0,
-                (4.0 - 6.0 * s * s + 3.0 * s * s * s) / 6.0,
-                t * t * t / 6.0,
-            ];
-            (v.floor() as isize - 1, shares)
-        };
-        let ((j, across), (i, up)) = (split(x), split(y));
-        let (rows, cols) = (self.grid.rows as isize, self.grid.cols as isize);
-        let read = |i: isize, j: isize| {
-            let c = i.clamp(0, rows - 1) * cols + j.clamp(0, cols - 1);
-            self.z[c as usize] as f64
-        };
-        // The spline lowers the crests. Give the values what it takes from them.
-        let sharp = |i: isize, j: isize| {
-            let side = read(i - 1, j) + read(i + 1, j) + read(i, j - 1) + read(i, j + 1);
-            let corner =
-                read(i - 1, j - 1) + read(i + 1, j + 1) + read(i + 1, j - 1) + read(i - 1, j + 1);
-            let own = read(i, j);
-            2.0 * own - (16.0 * own + 4.0 * side + corner) / 36.0
-        };
-        let mut sum = 0.0;
-        for (a, up) in up.iter().enumerate() {
-            for (b, across) in across.iter().enumerate() {
-                sum += up * across * sharp(i + a as isize, j + b as isize);
-            }
-        }
-        sum
+        let grid = &self.grid;
+        let read = |i, j| self.z[inside(i, grid.rows) * grid.cols + inside(j, grid.cols)] as f64;
+        spline(grid.h, x, y, read)
     }
 
     fn between<const N: usize>(&self, x: f64, y: f64, v: impl Fn(usize) -> [f64; N]) -> [f64; N] {
@@ -523,7 +588,7 @@ impl Land {
             h: self.grid.h / times as f64,
         };
         let last = levels.end - 1;
-        let (mut wet, mut spent) = (Vec::new(), 0.0);
+        let (mut wet, mut bed, mut spent) = (Vec::new(), Vec::new(), 0.0);
         for level in levels {
             let (times, rounds) = LEVELS[level];
             let frame = frame(times);
@@ -542,13 +607,14 @@ impl Land {
             if level < last {
                 self.lift(&frame, times, &set, &before, &mut state.z);
             }
-            wet = set.wet;
+            (wet, bed) = (set.wet, set.bed);
             if level == last {
                 for (water, river) in state.water.iter_mut().zip(&set.river) {
                     *water = water.max(*river);
                 }
             }
         }
+        self.renew(&frame(LEVELS[last].0), &mut state, &wet, &bed);
         Patch {
             erosion: spent,
             frame: frame(LEVELS[last].0),
@@ -556,6 +622,36 @@ impl Land {
             soil: state.soil,
             wet,
             flow: state.water,
+        }
+    }
+
+    /// Stamp the young craters, which erosion has worn. Their steep walls hold no soil.
+    fn renew(&self, frame: &Frame, state: &mut State, wet: &[bool], bed: &[f32]) {
+        let wide = frame.n as f64 * frame.h;
+        let seen = |crater: &Crater| {
+            let far = |k: usize| {
+                let v = crater.at[k] - frame.corner[k];
+                (-v).max(v - wide).max(0.0)
+            };
+            far(0).max(far(1)) < crater.reach()
+        };
+        for young in self.young.iter().filter(|y| seen(&y.crater)) {
+            let new = frame.each(|c| {
+                let (x, y) = frame.place(c);
+                let at = young.crater.at;
+                let near = (x - at[0]).hypot(y - at[1]) < young.crater.reach();
+                if !near || wet.get(c) == Some(&true) || bed.get(c).is_some_and(|b| b.is_finite()) {
+                    return None;
+                }
+                let part = young.crater.fresh(x, y);
+                (part > 0.0).then(|| (part as f32, young.height(self.grid.h, x, y) as f32))
+            });
+            for (c, new) in new.into_iter().enumerate() {
+                let Some((part, height)) = new else { continue };
+                let change = part * (height - state.z[c]);
+                state.z[c] += change;
+                state.soil[c] = (state.soil[c] - change.abs()).max(0.0);
+            }
         }
     }
 
