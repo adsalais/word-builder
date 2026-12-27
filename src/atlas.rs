@@ -165,7 +165,7 @@ impl Atlas {
         let strength = |c: usize| if river[c] { flow.q[c] / YEAR } else { 0.0 };
         let rain = &waters.climate.rain;
         // Water reaches as far from a river on every grid.
-        let wide = g.detail() as isize;
+        let wide = g.fineness().round() as isize;
         let reach: Vec<(isize, isize)> = (-wide..=wide)
             .flat_map(|y| (-wide..=wide).map(move |x| (y, x)))
             .collect();
@@ -565,7 +565,7 @@ impl Atlas {
         out.put("bed_motion", vec![count, 3], Values::I8(motion));
         let whole = |v: u64| Values::I32(vec![v as i32]);
         for (name, v) in [
-            ("spacing", grid.h as u64),
+            ("spacing", (grid.h * 100.0).round() as u64),
             ("beds_version", 1),
             ("motion_version", 1),
             ("material_version", 1),
@@ -711,7 +711,11 @@ impl Atlas {
         put("fine_biome", &shape, Values::U8(biome));
         let sea = g.core().map(|c| relief.sea[c]).collect();
         put("fine_sea", &shape, Values::Bool(sea));
-        put("fine_spacing", &[], Values::I32(vec![g.h as i32]));
+        put(
+            "fine_spacing",
+            &[],
+            Values::I32(vec![(g.h * 100.0).round() as i32]),
+        );
     }
 
     /// Values of a layer that every atlas has.

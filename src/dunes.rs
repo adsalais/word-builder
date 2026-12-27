@@ -140,7 +140,7 @@ impl Sands {
             });
         }
         // It rests on flat low ground.
-        let block = (8000.0 / grid.h) as usize;
+        let block = grid.across(8000.0);
         let around = grid.coarser(block).average(block, |c| z[c].max(0.0));
         let around = grid.refine(block, &around);
         let patch = [(181, 34000.0), (182, 11000.0)].map(|(key, w)| grid.noise(seed, key, w));
@@ -151,7 +151,7 @@ impl Sands {
             let low = ((around[c] - z[c]) / 60.0).clamp(-0.7, 0.7);
             load[c] * flat * (1.0 + low) * (1.3 * patch[0][c] + 0.7 * patch[1][c]).exp()
         });
-        for _ in 0..2 * grid.detail() {
+        for _ in 0..grid.steps_along(2) {
             score = each(n, |c| {
                 if dry[c] {
                     0.5 * score[c] + 0.5 * grid.ring(&score, c) / 8.0

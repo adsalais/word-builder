@@ -186,7 +186,7 @@ impl Land<'_> {
             }
         }
         let mut at: Vec<(f64, f64)> = (0..n).map(|c| grid.place(c)).collect();
-        for _ in 0..5 * grid.detail() {
+        for _ in 0..grid.steps_along(5) {
             let before = at.clone();
             for &c in &cells {
                 let (Some(to), from) = (flow.next(c), above[c]) else {

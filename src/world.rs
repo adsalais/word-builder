@@ -39,12 +39,16 @@ const MEMORY: f64 = 5.0;
 /// Vent number of the hot spot, after those of the arcs.
 const HOT_SPOT: u64 = 20;
 
+/// Level of the chunks that the map is made of: 83.9 km wide, or 64 cells of
+/// level 17, as the chunks of the game are 64 cells wide.
+pub const CHUNK: u32 = 23;
+
 pub struct Settings {
     pub seed: u64,
-    /// Extent to the east and to the north, in km.
+    /// Extent to the east and to the north, in chunks of `CHUNK`.
     pub size: (usize, usize),
-    /// Side of a cell in metres: 1000, 2000, 4000 or 8000.
-    pub spacing: usize,
+    /// Level of the cells, 17 to 19: their side is 2^cell cm.
+    pub cell: u32,
     /// Target share of the map above the sea, lakes included.
     pub land: f64,
 }
@@ -54,8 +58,8 @@ impl Settings {
     pub fn new(seed: u64) -> Self {
         Settings {
             seed,
-            size: (768, 1280),
-            spacing: 1000,
+            size: (9, 15),
+            cell: 17,
             land: 0.5,
         }
     }
@@ -169,20 +173,20 @@ impl World {
         let Settings {
             seed,
             size,
-            spacing,
+            cell,
             land,
         } = *settings;
         assert!(
-            [1000, 2000, 4000, 8000].contains(&spacing),
-            "cells of 1, 2, 4 or 8 km"
+            (17..=19).contains(&cell),
+            "cells of level 17 to 19: 1.3, 2.6 or 5.2 km"
         );
         assert!((0.2..=0.65).contains(&land), "land share from 0.2 to 0.65");
-        let fits = |side: usize| side % 256 == 0 && (512..=1536).contains(&side);
+        let fits = |side: usize| (6..=18).contains(&side);
         assert!(
             fits(size.0) && fits(size.1),
-            "sides are multiples of 256 km, 512 to 1536"
+            "sides of 6 to 18 chunks of 83.9 km"
         );
-        let grid = Grid::padded(size.0 * 1000, size.1 * 1000, spacing);
+        let grid = Grid::padded(size.0 << (CHUNK - cell), size.1 << (CHUNK - cell), cell);
         let n = grid.cells();
         let lat = zones::latitude(seed, &grid);
         let mut continent = Continent::new(seed, &grid, land);
@@ -855,7 +859,7 @@ impl World {
                 return 0.0;
             }
             // The shore moves back by as many metres on every grid.
-            let depth = 14.0 * grid.detail() as f64;
+            let depth = 14.0 * grid.fineness();
             // Mangroves hold the warm shores that have no coral.
             let held = (coral[c] as f64).max(0.6 * reefs::warmth(self.temp[c]));
             let force = self.waves[c] * exposure(around[c], held);
@@ -985,7 +989,7 @@ impl World {
             self.level,
             &Slopes {
                 steep: 1.0,
-                creep: self.grid.detail().pow(2) as f64,
+                creep: self.grid.fineness().powi(2),
             },
             |c| self.roots[c],
             &mut moved,
@@ -1113,7 +1117,7 @@ fn floors(grid: &Grid, z: &[f64]) -> Vec<f64> {
     (0..n).for_each(|c| relax(&mut far, c, 0..4));
     (0..n).rev().for_each(|c| relax(&mut far, c, 4..8));
     let mut floor = z.to_vec();
-    for _ in 0..4 * grid.detail() {
+    for _ in 0..grid.steps_along(4) {
         let before = floor.clone();
         update(&mut floor, |c, v| {
             if !lasting[c] {

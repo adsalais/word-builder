@@ -17,7 +17,7 @@ pub fn smooth(
     side: f64,
     scale: f64,
 ) -> Vec<f32> {
-    let times = ((side / grid.h) as usize).max(1);
+    let times = grid.across(side);
     let wide = grid.coarser(times);
     let mean = blur(&wide.average(times, value), wide.cols, scale / wide.h);
     each(grid.cells(), |c| {

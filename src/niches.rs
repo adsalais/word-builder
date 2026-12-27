@@ -132,7 +132,7 @@ impl Niche {
         let wide = 16000.0;
         let ashore = smooth(grid, |c| is(!sea[c]), 2000.0, wide);
         let facing = each(n, |c| {
-            let step = (4000.0 / grid.h) as isize;
+            let step = (4000.0 / grid.h).max(1.0) as isize;
             let (i, j) = (c / grid.cols, c % grid.cols);
             let at = |x| grid.near(i, j, (0, x)).map_or(0.0, |k| ashore[k] as f64);
             // 1 on a straight coast that runs north.
