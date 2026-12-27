@@ -82,6 +82,9 @@ and a picture (`.png`): the relief, the biomes and a legend of their colours,
 drawn from the 328 m map.
 `--cell 18` gives a world of the same kind, faster. `--fine 0` leaves out the
 relief, `--fine 17` tries it on wide cells.
+`--cell 19 --fine 0` is the preview of the game's menu: 5 s, and nearly the same coasts.
+`--progress` tells what is being made, for the bar of that menu: `progress.rs`, whose
+shares come from measured times (`WORLD_TIMES=1` prints them). `bake` has it too.
 
 Cells have the sizes of the game: 2^level cm, so that each one holds exactly four
 of the level below, and nothing is ever resampled. The simulation is level 17

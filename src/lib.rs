@@ -27,6 +27,7 @@ pub mod noise;
 pub mod picture;
 pub mod plants;
 pub mod plates;
+pub mod progress;
 pub mod rain;
 pub mod random;
 pub mod reefs;

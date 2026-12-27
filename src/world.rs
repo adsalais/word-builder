@@ -410,6 +410,21 @@ impl World {
         entry
     }
 
+    /// What the next epoch brings, for those who wait.
+    pub fn tells(&self) -> String {
+        // (The ice is thickest in the epochs 12 and 37: see `step`.)
+        let phase = self.epoch % 50;
+        let what = match phase {
+            0..6 => "plates move and mountains rise",
+            6..11 | 31..36 => "ice spreads from the north",
+            11..16 | 36..41 => "glaciers dig their valleys",
+            16..24 => "the ice melts and the sea rises",
+            24..31 => "volcanoes and rivers shape the land",
+            _ => "rivers build their deltas",
+        };
+        format!("year {}: {what}", self.epoch * DT as usize)
+    }
+
     /// Rock and soil that only transport can change.
     fn solids(&self) -> f64 {
         // Billions of metres in all: carry the rounding errors along.

@@ -6,6 +6,7 @@
 use crate::gpu::Gpu;
 use crate::grid::Grid;
 use crate::local::{CARRIED, Frame, HOPS, LEVELS, Land, Patch, Setting, State, spread};
+use crate::progress;
 use half::f16;
 use rayon::prelude::*;
 use std::collections::VecDeque;
@@ -121,9 +122,16 @@ impl<'a> Whole<'a> {
         while left > 0 {
             let rounds = left.min(together);
             left -= rounds;
+            let begun = 1.0 - (left + rounds) as f64 / LEVELS[0].1 as f64;
+            let share = rounds as f64 / LEVELS[0].1 as f64;
             // The chunks after this one still need the ground as it was.
             let mut waiting = VecDeque::new();
             for k in 0..cols * rows {
+                if k % cols == 0 {
+                    // (The setting of all chunks takes a tenth of the time.)
+                    let done = 0.1 + 0.9 * (begun + share * k as f64 / (cols * rows) as f64);
+                    progress::at(done, "streams and hills, 82 m wide");
+                }
                 if whole.pieces[k].is_some() {
                     let mut state = whole.gather(view(k));
                     let mut set = whole.setting(view(k));

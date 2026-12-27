@@ -9,6 +9,7 @@ use crate::landforms::{self, Mark};
 use crate::life::Life;
 use crate::niches;
 use crate::noise::Noise;
+use crate::progress;
 use crate::reefs::{self, Reefs};
 use crate::rivers::{Flow, Routes};
 use crate::rock::{self, Column};
@@ -364,6 +365,8 @@ impl Relief {
             from.between(read, lens.at(c))[0] as f32 * (1.0 - bad[c])
         });
         for round in 0..ROUNDS {
+            let done = 0.18 + 0.49 * round as f64 / ROUNDS as f64;
+            progress::at(done, "rivers and slopes of the fine relief");
             sink(&mut z, &mut stock, &bed);
             if round % 2 == 0 {
                 ease = ground.ease(&ground.rock(&z, &stock, &first, &raised));
@@ -415,6 +418,7 @@ impl Relief {
             });
         }
         drop((ease, wet, soft));
+        progress::at(0.67, "tablelands, towers and canyons");
         level_hollows(&grid, &hollow, &mut z, &mut stock, &bed);
         // Rain sinks into the rock of the towers. It hardly wears them, so they come
         // after the erosion.
@@ -470,6 +474,7 @@ impl Relief {
             stand(&mut z, &mut stock, &mut first, new);
         }
         {
+            progress::at(0.85, "sea cliffs");
             let sea = ocean(&grid, &z);
             let around = beaches::embrace(&grid, &sea);
             let ease = ground.ease(&ground.rock(&z, &stock, &first, &raised));
