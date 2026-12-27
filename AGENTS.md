@@ -24,7 +24,7 @@ Diverse and surprising landscapes matter more than physical accuracy.
   `hollows.rs` makes the wonders that hold water: the giant crater, the ring lake
   and the inland delta. `scars.rs` cuts the granite valley and the meteor crater
   into the fine relief.
-  `ranges.rs` draws sharp mountains on the fine relief, and `ribs.rs` the gullies of their
+  `ranges.rs` draws sharp mountains and hills on the fine relief, and `ribs.rs` the gullies of their
   faces on the finer cells.
   `geology.rs` shares the land between six kinds of country, each with its own
   rocks. `rock.rs` holds the rocks and how they resist.
@@ -110,6 +110,13 @@ what landslides leave in the end, without simulating them. It runs before the er
 fine relief, and again after it. So summits come to 5500 m in the fine relief, and stay under
 3500 m on the wide map. `ribs.rs` adds the gullies of the faces at 82 and 41 m. They
 depend on the place and its slope alone, so chunks agree.
+
+Hills are drawn the same way, from 50 m of relief within 9 km on, with gentler slopes
+(`HILLS` and `GENTLE`). Only their small streams get steeper (`BROOK`): with the larger ones
+the land rose by 300 m, valley after valley. `geology::hills` and a wide noise make them
+livelier in one country than in the next. Without this, hills looked washed out. The erosion
+of the fine relief is not what flattens them: with half its rounds they gain 2%. The wide
+map holds only 70 m of relief within 1.6 km where the finished hills have 340 m.
 
 A basin below the sea without a way out starts as a low plain, as it would become a huge
 lake. From 15,000 km2 on it is an inland sea instead: `open_seas` in `continent.rs` cuts a strait
@@ -198,12 +205,14 @@ badlands, from 0 to 1.
 The game reads these tiles: `karst-world` in `../karst-core`. Its trial world is
 `worlds/game-42`, baked at depth 2.
 
-    cargo run --release --bin bake -- worlds/world-42.npz 2 worlds/game-42
+    cargo run --release --bin bake -- target/trial/world-42.npz 2 worlds/game-42
     cargo run --release --bin local -- worlds/world-42.npz 512 1920 256 16 2 gpu patch.npz
 
 `bake` carves a whole world at 82 m (depth 1), 41 m (2) or 20 m (3, not tried on a whole
-world), and writes it into a store. A last number is the most megabytes to take of the card. `local` carves one region, also down to 10 m, to try
-things.
+world). The folder it writes holds all of a world: the store in `tiles`, the map of the game's
+menu in `world.png` and the wonders in `world.txt`. The atlas is not needed any more. A last
+number is the most megabytes to take of the card. `local` carves one region, also down to
+10 m, to try things.
 
 - `State::erode` in `local.rs` and `erode.wgsl` do the same steps. Change both: a test
   compares them. The card is about 20 times faster. It does not give the same bytes.
@@ -243,6 +252,7 @@ A tile that adds nearly nothing is left out with those under it.
   find it itself: wider cells have gentler slopes, so far mountains lost their rock. The
   depth of soil does not tell it, as the steepest faces still hold some. It stops at
   82 m, since the game frays its borders with noise.
+  Ribs hold more of it than the gullies between them, where snow gathers (`RIBS` in `bake.rs`).
 - `about` holds the sheet: seed, size, finest level, start, names and colours of the
   biomes, and the wonders. It is written last, so a world without one was not finished.
   Raise `FORMAT` in `about.rs` when tiles change, and `OLDEST` when older worlds can no

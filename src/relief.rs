@@ -295,7 +295,14 @@ impl Relief {
                     tables.part[k] > 0.02 || hollows.change.get(k).is_some_and(|v| *v != 0.0);
                 if other { 0.0 } else { 1.0 }
             };
-            let part = ranges::part(from, above, wild);
+            // Hills are livelier in one country than in the next.
+            let moods = [(562, 70000.0), (563, 26000.0)].map(|(key, w)| Noise::new(seed, key, w));
+            let lively = |k: usize| {
+                let (x, y) = from.place(k);
+                let luck = 1.0 * moods[0].at(x, y) + 0.5 * moods[1].at(x, y);
+                geology::hills(world.geology.kind[k]) * (0.9 + luck).clamp(0.25, 1.5)
+            };
+            let part = ranges::part(from, above, wild, lively);
             each(n, |c| from.between(|k| [part[k]], lens.at(c))[0] as f32)
         };
         // Hard rock stands steeper, and some massifs higher than others.

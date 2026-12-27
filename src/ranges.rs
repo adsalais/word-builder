@@ -1,4 +1,4 @@
-//! Sharp mountains on the fine relief. The simulation is too coarse for a crest:
+//! Sharp mountains and hills on the fine relief. The simulation is too coarse for a crest:
 //! read between its cells, a range is a row of domes. Where the land is rugged, its
 //! slopes are drawn anew from the rivers up, as steep as the water that crosses them
 //! allows, until those of two valleys meet. Metres.
@@ -12,19 +12,34 @@ const AROUND: f64 = 9000.0;
 /// Differences of height over that way where mountains begin, and where they are whole.
 const FROM: f64 = 420.0;
 const WHOLE: f64 = 950.0;
+/// The same for hills, and how steep these are for the slopes of mountains. Plains have
+/// less.
+const HILLS: [f64; 2] = [50.0, 330.0];
+const GENTLE: f64 = 0.36;
+/// Square metres that a slope of hills drains at the most, or nearly. Streams that drain more
+/// keep the fall they had, or the land would rise from the sea on, valley after valley.
+const BROOK: f64 = 1.2e6;
 /// Slope of a stream that drains 1 km2, and how fast it falls with the water.
 const STREAM: f64 = 0.48;
 const FALL: f64 = 0.42;
 /// Slope of the faces, which no stream has cut.
 const FACE: f64 = 0.72;
+/// Part of a range from which its streams are those of mountains.
+const WILD: f64 = 0.7;
 /// Times that the rivers are found again. Crests move until both sides agree.
 pub const FIRST: usize = 8;
 /// And once erosion has worn them round.
 pub const AGAIN: usize = 3;
 
-/// How much of a range each cell of the simulation is, from 0 to 1. `free` is 0 where
-/// the land has another story.
-pub fn part(grid: &Grid, z: &[f64], free: impl Fn(usize) -> f64 + Sync) -> Vec<f64> {
+/// How much of a range each cell of the simulation is, from 0 to 1: around `GENTLE` are
+/// hills. `free` is 0 where the land has another story, and `lively` how much of the slopes of
+/// hills the country has, 1 for most.
+pub fn part(
+    grid: &Grid,
+    z: &[f64],
+    free: impl Fn(usize) -> f64 + Sync,
+    lively: impl Fn(usize) -> f64 + Sync,
+) -> Vec<f64> {
     let reach = (0.5 * AROUND / grid.h).round() as isize;
     // Farthest values along rows, then along columns.
     let widest = |pick: fn(f64, f64) -> f64| {
@@ -46,7 +61,9 @@ pub fn part(grid: &Grid, z: &[f64], free: impl Fn(usize) -> f64 + Sync) -> Vec<f
         0.4 * AROUND / grid.h,
     );
     each(z.len(), |c| {
-        ramp((rugged[c] - FROM) / (WHOLE - FROM)) * free(c)
+        let mountain = ramp((rugged[c] - FROM) / (WHOLE - FROM));
+        let hill = GENTLE * ramp((rugged[c] - HILLS[0]) / (HILLS[1] - HILLS[0])) * lively(c);
+        (hill + (1.0 - hill) * mountain) * free(c)
     })
 }
 
@@ -92,11 +109,18 @@ pub fn draw(
                         * (std::f64::consts::FRAC_PI_4 - turn).cos());
             let mean = |v: &[f64]| v[main] * (1.0 - way.share) + v[side] * way.share;
             let below = mean(&top);
+            let all = ramp(part / 0.1);
             let hard = hard[c] as f64;
             let sharp = (STREAM * (flow.area[c] / 1e6).powf(-FALL)).min(FACE) * hard;
             let was = ((old[c] - mean(&old)) / long).clamp(0.0, sharp);
+            let part = if part < WILD {
+                let slope = 1.0 / (1.0 + (flow.area[c] / BROOK).powi(2));
+                part * (slope + (1.0 - slope) * ramp((part - GENTLE) / (WILD - GENTLE)))
+            } else {
+                part
+            };
             let new = below + long * (was + (sharp - was) * part);
-            top[c] = old[c] + (new - old[c]) * ramp(part / 0.3);
+            top[c] = old[c] + (new - old[c]) * all;
         }
         for (c, z) in z.iter_mut().enumerate() {
             if part[c] > 0.0 && !flow.routes.sea[c] && !still(c) {
