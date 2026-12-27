@@ -9,7 +9,7 @@ use crate::wonders;
 use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
-use world_store::about::{About, Biome, Wonder};
+use world_store::about::{About, Biome, FORMAT, Wonder};
 use world_store::tiles::{ATLAS, side};
 
 /// Cells of the atlas between two places looked at for the start, and how far each one
@@ -46,6 +46,7 @@ pub fn about(path: &Path, finest: u32) -> io::Result<About> {
         area: v[3],
     };
     Ok(About {
+        format: FORMAT,
         seed: seed[0] as u32,
         size: size(z),
         finest,

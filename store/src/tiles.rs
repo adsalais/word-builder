@@ -1,7 +1,7 @@
 //! A world at every level of the game, in a store on disk (fjall). A tile is 64 by 64
 //! cells of one layer, and lies over four tiles of the level below.
 //!
-//! Heights, soil and ice are means: each cell is the mean of the four under it, so no
+//! Heights, soil, ice and bare rock are means: each cell is the mean of the four under it, so no
 //! level can disagree with another. A tile only holds what its parent does not tell: three
 //! numbers for four cells, less what the slope of the parent foretells.
 //!
@@ -30,6 +30,9 @@ pub const ATLAS: u32 = 15;
 pub const STEP: f32 = 1.0 / 16.0;
 /// What a cell of `Water` holds on dry land.
 pub const DRY: i32 = i32::MIN;
+/// What a cell of `Bare` holds where all is rock.
+pub const ALL_BARE: i32 = 255;
+
 /// Side in metres of a cell of `level`: 2^level cm.
 pub fn side(level: u32) -> f64 {
     (1u64 << level) as f64 / 100.0
@@ -54,6 +57,9 @@ pub enum Layer {
     Biome,
     /// Number of a kind of rock.
     Rock,
+    /// Share of the ground that is bare rock, as it is too steep for anything else: none at
+    /// 0, all at `ALL_BARE`. The finest cells are of 82 m: tiles under them repeat them.
+    Bare,
 }
 
 enum Kind {
@@ -67,17 +73,18 @@ enum Kind {
 }
 
 impl Layer {
-    pub const ALL: [Layer; 6] = [
+    pub const ALL: [Layer; 7] = [
         Layer::Height,
         Layer::Soil,
         Layer::Ice,
         Layer::Water,
         Layer::Biome,
         Layer::Rock,
+        Layer::Bare,
     ];
 
     pub fn name(self) -> &'static str {
-        ["heights", "soil", "ice", "water", "biomes", "rocks"][self as usize]
+        ["heights", "soil", "ice", "water", "biomes", "rocks", "bare"][self as usize]
     }
 
     fn kind(self) -> Kind {
@@ -87,6 +94,8 @@ impl Layer {
             Layer::Soil => Kind::Mean { loss: 1, rough: 1 },
             // Ice only shows its surface.
             Layer::Ice => Kind::Mean { loss: 8, rough: 4 },
+            // The game frays the borders of rock, which hides much.
+            Layer::Bare => Kind::Mean { loss: 12, rough: 4 },
             _ => Kind::Sort,
         }
     }

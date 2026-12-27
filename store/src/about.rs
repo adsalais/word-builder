@@ -4,7 +4,10 @@ use std::fmt;
 use std::str::FromStr;
 
 /// To be raised when tiles can no longer be read as before.
-pub const FORMAT: u32 = 1;
+/// 2: mountains have their true height, and `Layer::Bare` tells where they are rock.
+pub const FORMAT: u32 = 2;
+/// The oldest that can still be read: a reader finds which one in `About::format`.
+pub const OLDEST: u32 = 1;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Biome {
@@ -22,6 +25,8 @@ pub struct Wonder {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct About {
+    /// The format it was written in: `FORMAT` for a new one.
+    pub format: u32,
     pub seed: u32,
     /// Cells of the atlas (`tiles::ATLAS`) to the east and the north.
     pub size: [usize; 2],
@@ -36,7 +41,7 @@ pub struct About {
 
 impl fmt::Display for About {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        writeln!(f, "format {FORMAT}")?;
+        writeln!(f, "format {}", self.format)?;
         writeln!(f, "seed {}", self.seed)?;
         writeln!(f, "size {} {}", self.size[0], self.size[1])?;
         writeln!(f, "finest {}", self.finest)?;
@@ -72,6 +77,7 @@ impl FromStr for About {
 
     fn from_str(text: &str) -> Result<Self, String> {
         let mut out = About {
+            format: 0,
             seed: 0,
             size: [0; 2],
             finest: 0,
@@ -79,11 +85,10 @@ impl FromStr for About {
             biomes: Vec::new(),
             wonders: Vec::new(),
         };
-        let mut format = None;
         for line in text.lines() {
             let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
             let read = match word {
-                "format" => numbers::<_, 1>(rest).map(|v| format = Some(v.0[0])),
+                "format" => numbers::<_, 1>(rest).map(|v| out.format = v.0[0]),
                 "seed" => numbers::<_, 1>(rest).map(|v| out.seed = v.0[0]),
                 "size" => numbers(rest).map(|v| out.size = v.0),
                 "finest" => numbers::<_, 1>(rest).map(|v| out.finest = v.0[0]),
@@ -104,11 +109,11 @@ impl FromStr for About {
                 format!("the world's sheet has a line that makes no sense: {line}")
             })?;
         }
-        match format {
-            Some(FORMAT) if out.size[0] > 0 && out.size[1] > 0 => Ok(out),
-            Some(FORMAT) | None => Err("the world's sheet lacks its format or its size".into()),
-            Some(other) => Err(format!(
-                "the world is of format {other}, and this program reads format {FORMAT}"
+        match out.format {
+            OLDEST..=FORMAT if out.size[0] > 0 && out.size[1] > 0 => Ok(out),
+            0 | OLDEST..=FORMAT => Err("the world's sheet lacks its format or its size".into()),
+            other => Err(format!(
+                "the world is of format {other}, and this program reads formats {OLDEST} to {FORMAT}"
             )),
         }
     }
@@ -121,6 +126,7 @@ mod tests {
     #[test]
     fn a_sheet_comes_back_and_another_format_is_refused() {
         let about = About {
+            format: FORMAT,
             seed: u32::MAX,
             size: [2304, 3840],
             finest: 12,
@@ -138,11 +144,12 @@ mod tests {
         let text = about.to_string();
         assert_eq!(text.parse(), Ok(about.clone()));
         assert_eq!(format!("{text}later 3\n").parse(), Ok(about));
-        assert!(
-            text.replace("format 1", "format 2")
+        let other = |n: u32| {
+            text.replace("format 2", &format!("format {n}"))
                 .parse::<About>()
-                .is_err()
-        );
+        };
+        assert_eq!(other(1).map(|a| a.format), Ok(1));
+        assert!(other(3).is_err() && other(0).is_err());
         assert!(
             text.replace("size 2304", "size x")
                 .parse::<About>()
