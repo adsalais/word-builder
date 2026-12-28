@@ -19,6 +19,8 @@ use crate::rivers::section;
 use crate::rock::KINDS;
 use crate::world::YEAR;
 use rayon::prelude::*;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
 use std::io;
 use std::ops::Range;
 use std::path::Path;
@@ -59,6 +61,8 @@ pub struct Land {
     pub(crate) top: Vec<f32>,
     /// Lakes and sea.
     pub(crate) wet: Vec<bool>,
+    /// Where a river goes on, for the cells of flat ground.
+    turns: HashMap<usize, usize>,
     sea: Vec<bool>,
     pub(crate) flow: Vec<f32>,
     soil: Vec<f32>,
@@ -282,7 +286,7 @@ impl Land {
         (wide, runoff): (Grid, Vec<f64>),
     ) -> Self {
         let level = |c: usize| if sea[c] { 0.0 } else { z[c] + water[c] };
-        Land {
+        let mut land = Land {
             seed,
             top: (0..z.len()).map(level).collect(),
             wet: (0..z.len()).map(|c| sea[c] || water[c] > 0.5).collect(),
@@ -291,6 +295,7 @@ impl Land {
                 .into(),
             bends: [380, 381].map(|key| Noise::new(seed, key, 420.0)),
             shore: Noise::new(seed, 382, 180.0),
+            turns: HashMap::new(),
             young: Vec::new(),
             cliffs: None,
             grid,
@@ -301,7 +306,64 @@ impl Land {
             rock,
             runoff,
             wide,
+        };
+        land.turns = land.way_out();
+        land
+    }
+
+    /// Where rivers go on flat ground, such as lakes that mud has filled. All is as high there, so
+    /// `steepest` runs in circles. They take the lowest way out, then the shortest.
+    fn way_out(&self) -> HashMap<usize, usize> {
+        const UNKNOWN: u8 = 0;
+        const HERE: u8 = 1;
+        const OUT: u8 = 2;
+        const LOST: u8 = 3;
+        let river = |c: usize| !self.wet[c] && self.flow[c] >= RIVER;
+        let mut state = vec![UNKNOWN; self.z.len()];
+        let (mut lost, mut way) = (Vec::new(), Vec::new());
+        for c in (0..self.z.len()).filter(|&c| river(c)) {
+            let mut at = Some(c);
+            while let Some(k) = at.filter(|&k| river(k) && state[k] == UNKNOWN) {
+                state[k] = HERE;
+                way.push(k);
+                at = self.steepest(k);
+            }
+            let end = match at {
+                Some(k) if river(k) && state[k] != OUT => LOST,
+                _ => OUT,
+            };
+            if end == LOST {
+                lost.extend(&way);
+            }
+            way.drain(..).for_each(|k| state[k] = end);
         }
+        // From where the way is known, up the rivers that are lost.
+        let mut turns = HashMap::new();
+        let mut open = BinaryHeap::new();
+        let up = |v: f32| (v * 64.0).round() as i64;
+        let reach = |c: usize, a: usize| self.wet[c] || self.flow[c] >= 0.95 * self.flow[a];
+        for &a in &lost {
+            for (_, c) in self.grid.sides(a) {
+                if (self.wet[c] || state[c] == OUT) && reach(c, a) {
+                    open.push(Reverse((up(self.top[c].max(self.top[a])), 0, a, c)));
+                }
+            }
+        }
+        while let Some(Reverse((high, far, a, c))) = open.pop() {
+            if state[a] != LOST {
+                continue;
+            }
+            state[a] = OUT;
+            if self.steepest(a) != Some(c) {
+                turns.insert(a, c);
+            }
+            for (_, b) in self.grid.sides(a) {
+                if state[b] == LOST && reach(a, b) {
+                    open.push(Reverse((high.max(up(self.top[b])), far + 1, b, a)));
+                }
+            }
+        }
+        turns
     }
 
     fn find_cliffs(&self, warm: &[f64], biomes: &[u8]) -> Cliffs {
@@ -350,6 +412,10 @@ impl Land {
 
     /// Next cell on the way of a river.
     pub(crate) fn next(&self, c: usize) -> Option<usize> {
+        self.turns.get(&c).copied().or_else(|| self.steepest(c))
+    }
+
+    fn steepest(&self, c: usize) -> Option<usize> {
         let mut best = (f32::INFINITY, None);
         for (k, n) in self.grid.sides(c) {
             let slope = (self.top[n] - self.top[c]) / self.grid.reach(k) as f32;
@@ -1242,5 +1308,31 @@ pub(crate) mod tests {
         assert!(most >= 20.0);
         let land = land(64, 64);
         assert!(land.is_sea((0, 0), 4, 2) && !land.is_sea((0, 0), 30, 4));
+    }
+
+    #[test]
+    fn rivers_leave_flat_ground() {
+        let mut land = land(64, 64);
+        let row = 32 * 64;
+        // A lake that mud has filled, much wider than the river, in the way of the river.
+        for c in (27..38).flat_map(|i| i * 64 + 24..i * 64 + 40) {
+            (land.top[c], land.flow[c]) = (land.top[row + 24], 20.0);
+        }
+        let out = |land: &Land, from: usize| {
+            let mut at = from;
+            for _ in 0..200 {
+                match land.next(at) {
+                    Some(to) if !land.wet[to] => at = to,
+                    to => return to.is_some(),
+                }
+            }
+            false
+        };
+        land.turns.clear();
+        let all = |land: &Land| (27..38).all(|i| (24..40).all(|j| out(land, i * 64 + j)));
+        assert!(!all(&land));
+        land.turns = land.way_out();
+        assert!(all(&land));
+        assert!(out(&land, row + 45));
     }
 }
