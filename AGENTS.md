@@ -267,6 +267,9 @@ number is the most megabytes to take of the card. `local` carves one region, als
   of 84 km, for 3.3 GB really used.
 - Measured for world 42 on an RTX 3060 Laptop: 124 s at 82 m, 268 s more at 41 m, 3.3 GB of
   memory. Before the walls it was 112 s and 174 s. More than half of the first part is moving data to the card and back.
+- Where rivers go (`Land::next`) is the steepest way down, but on flat ground, such as lakes that mud
+  has filled, all is as high. Rivers ran in circles there and ended in the middle of a valley: 3634 times in
+  world 42. `Land::way_out` gives such cells the lowest way out, then the shortest. 29 small ones are left.
 - The simulation itself stays on the processor: no function takes more than a tenth of its
   time, and rivers and lakes need the whole map in order.
 
