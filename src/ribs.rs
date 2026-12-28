@@ -11,7 +11,7 @@ const WHOLE: f64 = 0.75;
 const HIGH: f64 = 0.3;
 
 /// Two numbers from 0 to 1 for a cell of a lattice.
-fn luck(seed: u64, i: i64, j: i64) -> (f64, f64) {
+pub(crate) fn luck(seed: u64, i: i64, j: i64) -> (f64, f64) {
     let mut v = seed ^ (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     v ^= (j as u64)
         .wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
@@ -36,7 +36,7 @@ pub fn at(seed: u64, wide: f64, (x, y): (f64, f64), [east, north, slope]: [f64; 
     let way = east.hypot(north).max(1e-9);
     let (u, v) = (-north / way, east / way);
     let (i, j) = ((x / wide).floor(), (y / wide).floor());
-    let (mut along, mut across, mut all) = (0.0, 0.0, 0.0);
+    let (mut along, mut across, mut all, mut deep) = (0.0, 0.0, 0.0, 0.0);
     for (a, b) in (-1..=1).flat_map(|a| (-1..=1).map(move |b| (a, b))) {
         let (i, j) = (i as i64 + a, j as i64 + b);
         let (s, t) = luck(seed, i, j);
@@ -47,6 +47,9 @@ pub fn at(seed: u64, wide: f64, (x, y): (f64, f64), [east, north, slope]: [f64; 
         along += near * phase.cos();
         across += near * phase.sin();
         all += near;
+        // Some cut deep and some hardly: all alike, they looked like a curtain.
+        let own = luck(seed ^ 0xDEE9, i, j).0;
+        deep += near * (0.25 + 2.2 * own * own);
     }
     let agree = along.hypot(across);
     if agree < 1e-9 {
@@ -55,7 +58,7 @@ pub fn at(seed: u64, wide: f64, (x, y): (f64, f64), [east, north, slope]: [f64; 
     // Sharp above, round below.
     let turn = ((1.0 - along / agree) / 2.0).max(0.0).sqrt();
     let sure = (2.0 * agree / all).min(1.0);
-    HIGH * wide * slope.min(1.0) * part * sure * (2.0 / PI - turn)
+    HIGH * wide * slope.min(1.0) * part * sure * (deep / all) * (2.0 / PI - turn)
 }
 
 #[cfg(test)]

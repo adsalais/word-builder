@@ -31,7 +31,7 @@ struct Piece {
     /// As in `State`, in steps of `STEP` above `LOW`.
     full: Vec<u16>,
     wet: Vec<bool>,
-    rock: Vec<u8>,
+    wears: Vec<u8>,
     /// Cells of the rivers in order, with their flow and their bed.
     rivers: Vec<(u32, f32, f32)>,
 }
@@ -108,7 +108,7 @@ impl<'a> Whole<'a> {
                 water: thin(&state.water, 1.0),
                 load: thin(&state.load, HEAVY),
                 wet: set.wet,
-                rock: set.rock,
+                wears: set.wears,
             }));
         }
         whole.weigh(&mut blocks, 1.0);
@@ -296,7 +296,7 @@ impl<'a> Whole<'a> {
             river,
             bed,
             rain,
-            rock: self.read(view, 0, |p| &p.rock),
+            wears: self.read(view, 0, |p| &p.wears),
         }
     }
 

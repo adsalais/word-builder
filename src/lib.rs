@@ -5,6 +5,7 @@ pub mod atlas;
 pub mod beaches;
 pub mod beds;
 pub mod biomes;
+pub mod cliffs;
 pub mod coast;
 pub mod continent;
 pub mod courses;
