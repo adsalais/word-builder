@@ -26,6 +26,8 @@ Diverse and surprising landscapes matter more than physical accuracy.
   into the fine relief. `craters.rs` holds the shape of both craters.
   `ranges.rs` draws sharp mountains and hills on the fine relief, and `ribs.rs` the gullies of their
   faces on the finer cells.
+  `cliffs.rs` tells where rock wears unevenly, and sets walls with rubble at their foot on the
+  finest cells.
   `geology.rs` shares the land between six kinds of country, each with its own
   rocks. `rock.rs` holds the rocks and how they resist.
   `landforms.rs` gives each kind of country the relief it had before the first
@@ -62,6 +64,14 @@ started at once filled it, and the system killed the session.
   machine down:
 
       ulimit -v 6000000; export OPENBLAS_NUM_THREADS=2
+
+- Compiling counts as heavy too, here and in `../karst-core`: one compiler took 4.5 GB, beside the
+  tests of the game, and the system killed the session and the browser. Never start two
+  builds, or a build and tests or pictures, at the same time, not even in two calls sent together.
+- `ulimit -v` makes the compiler abort. Cap the memory it really uses instead, with few jobs, then
+  run the tests under `ulimit`:
+
+      systemd-run --user --scope -q -p MemoryMax=7G -p MemorySwapMax=0 cargo test --no-run -j 2
 
 - Look at `free -g` first. Under 4 GB available, wait or ask.
 - Measured for one Python world: 1.6 GB to create at 4 km, 1.3 GB and 8.5
@@ -115,6 +125,23 @@ On even slopes, streams run straight along the rows, columns and diagonals of th
 world 42 had 1600 valleys of more than 3 km without a bend. So the steepness changes within
 a kilometre or two (`UNEVEN` in `relief.rs`), which leaves 600. With twice as much, 400 are
 left, but the ranges fall apart into lumps.
+
+Walls come last, on the finest cells (`cliffs.rs`), as erosion wears away all that is steeper
+than 0.65. A wall shares out the heights of its slope anew, in the same order: part of it becomes
+sheer, the rest leans less. It has two causes: old ice in cold country (one height above
+the river) and hard beds (one height above the sea). Blocks of rock stand out or back, then stones
+fall and rest at a slope of 0.64. Rivers and lakes keep their heights. Walls need 220 m of relief
+within 2.6 km, or 70 to 190 m in dry country.
+
+Only a share of the slopes that could have walls get them (`share` in `cliffs.rs`): 90% in deserts,
+30% in most countries, down to 25% in rainforest. Outside deserts height changes it, from
+15 points less under 600 m to 30 more above 3800 m, so valleys stay open and summits are
+sheer. The user found valleys walled everywhere ugly. In deserts a wall is the edge of a table
+(`TABLE`): a sheer cap over a long apron, measured from the lowest ground around, not the river.
+
+No rock is as hard everywhere: on the finer cells, the cracks between its blocks wear up to 1.5
+times as fast, more where water freezes in them. `wears` holds this for each cell, hills
+included. Above 1.5 the heights blew up.
 
 Hills are drawn the same way, from 50 m of relief within 9 km on, with gentler slopes
 (`HILLS` and `GENTLE`). Only their small streams get steeper (`BROOK`): with the larger ones
@@ -228,16 +255,16 @@ number is the most megabytes to take of the card. `local` carves one region, als
   too much for them as it is (`HEAVY`): it became infinite, and rivers stopped laying
   anything down without a word.
 - Finer cells are carved chunk by chunk with a margin of 16 cells of the atlas. The join
-  winds through the cells where both chunks agree: at 41 m its highest step is 3.3 m, and
-  99.99% are under 0.4 m. A straight join has steps of 39 m.
+  winds through the cells where both chunks agree: at 41 m its highest step is 1.4 m, and
+  99.99% are under 0.3 m. A straight join has steps of 39 m.
 - These chunks are 42 km wide, or 21 km when the card has no room (`PARTS` in `bake.rs`, 21 km
   not tried yet). The card needs about 150 MB down to 41 m. Chunks of 84 km take as long, and
   only bring the highest step down to 1.3 m. Another size gives slightly other heights.
 - "Out of Memory" from wgpu may mean the limit of `ulimit -v`, not the card: what is sent
   waits in the memory of the program. A bake to 41 m comes near 5.3 GB of the 6 with chunks
   of 84 km, for 3.3 GB really used.
-- Measured for world 42 on an RTX 3060 Laptop: 112 s at 82 m, 174 s more at 41 m, 2.9 GB of
-  memory. More than half of the first part is moving data to the card and back.
+- Measured for world 42 on an RTX 3060 Laptop: 124 s at 82 m, 268 s more at 41 m, 3.3 GB of
+  memory. Before the walls it was 112 s and 174 s. More than half of the first part is moving data to the card and back.
 - The simulation itself stays on the processor: no function takes more than a tenth of its
   time, and rivers and lakes need the whole map in order.
 
@@ -266,7 +293,7 @@ A tile that adds nearly nothing is left out with those under it.
 - `rivers` holds curves, not cells: points with place, surface and flow, in tiles of level 15
   (all rivers), 16 (from 1 m3/s) and 17 (from 10 m3/s).
 
-World 42 down to 41 m, in MB: heights 219, soil 89, bare rock 12.5, rivers 4.5, rocks 2.0, water
+World 42 down to 41 m takes 414 MB. Before the walls, in MB: heights 219, soil 89, bare rock 12.5, rivers 4.5, rocks 2.0, water
 0.9, biomes 0.6, ice 0.3, so 329. On the disk it takes up to 64 MB more: fjall keeps its last journal.
 
 ## Natural wonders

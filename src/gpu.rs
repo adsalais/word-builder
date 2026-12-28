@@ -1,7 +1,7 @@
 //! Local erosion on the graphics card, one level of one region at a time. The steps
 //! are those of `State::erode`, in `erode.wgsl`.
 
-use crate::local::{CARRIED, HOPS, SETTLE, Setting, State, ease};
+use crate::local::{CARRIED, HOPS, SETTLE, Setting, State, WEARS};
 use bytemuck::{Pod, Zeroable, cast_slice};
 use rayon::prelude::*;
 use std::num::NonZeroU64;
@@ -175,7 +175,7 @@ impl Gpu {
                 let ease = if set.fixed[c] {
                     -1.0
                 } else {
-                    ease(set.rock[c])
+                    set.wears[c] as f32 / WEARS
                 };
                 [ease, set.river[c], set.bed[c].min(1e30), state.full[c]]
             })
@@ -336,7 +336,7 @@ mod tests {
                 .map(|c| if river(c) { 300.0 } else { f32::INFINITY })
                 .collect(),
             rain: vec![1e-4; cells],
-            rock: vec![crate::rock::LIMESTONE; cells],
+            wears: vec![54; cells],
         };
         let start = || State {
             full: z.iter().map(|z| z + 2.0).collect(),

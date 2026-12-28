@@ -8,6 +8,7 @@
 //! hold together regions that never see each other.
 
 use crate::atlas::{Layer, Values, load};
+use crate::cliffs::{Atlas, Cliffs, VALLEY};
 use crate::craters::Crater;
 use crate::gpu::Gpu;
 use crate::grid::{Grid, ramp};
@@ -37,6 +38,8 @@ const LOOSE: f32 = 0.01;
 pub(crate) const SETTLE: f32 = 1.0;
 /// How far the load may settle above the ground of the atlas, in metres.
 const FILL: f32 = 2.0;
+/// How far the blocks of rock stand out before the first round, as a part of what they do in walls.
+const BLOCKS: f64 = 0.3;
 /// Around a cell, as (row, column). `7 - k` is the opposite of `k`.
 const AROUND: [(isize, isize); 8] = crate::grid::AROUND;
 
@@ -61,6 +64,8 @@ pub struct Land {
     pub(crate) bends: [Noise; 2],
     shore: Noise,
     young: Vec<Young>,
+    /// None in tests.
+    cliffs: Option<Cliffs>,
 }
 
 /// A crater whose walls are steeper than the cells of the atlas can tell.
@@ -194,8 +199,11 @@ impl Land {
             "fine_flow",
             "fine_sediment",
             "rain",
+            "temperature",
+            "z",
             "fine_sea",
             "fine_rock",
+            "fine_biome",
             "wonders",
             "seed",
             "spacing",
@@ -209,8 +217,9 @@ impl Land {
             Some(Values::F32(v)) => v,
             _ => panic!("layer of another type"),
         };
-        let [z, water, flow, soil, rain] = std::array::from_fn(|_| floats());
-        let (Some(Values::Bool(sea)), Some(Values::U8(rock))) = (layers.next(), layers.next())
+        let [z, water, flow, soil, rain, warm, wide_z] = std::array::from_fn(|_| floats());
+        let (Some(Values::Bool(sea)), Some(Values::U8(rock)), Some(Values::U8(biomes))) =
+            (layers.next(), layers.next(), layers.next())
         else {
             panic!("layer of another type");
         };
@@ -241,6 +250,13 @@ impl Land {
             (sea, rock),
             (grid(tall, broad, spacing), runoff),
         );
+        // (As warm as it would be at the sea.)
+        let warm: Vec<f64> = warm
+            .iter()
+            .zip(&wide_z)
+            .map(|(t, z)| *t as f64 + 0.0065 * z.max(0.0) as f64)
+            .collect();
+        land.cliffs = Some(land.find_cliffs(&warm, &biomes));
         for wonder in wonders.as_chunks::<4>().0 {
             let at = [wonder[1], wonder[2]];
             let crater = Crater::new(land.seed, wonder[0] as u8, at);
@@ -268,6 +284,7 @@ impl Land {
             bends: [380, 381].map(|key| Noise::new(seed, key, 420.0)),
             shore: Noise::new(seed, 382, 180.0),
             young: Vec::new(),
+            cliffs: None,
             grid,
             z,
             sea,
@@ -277,6 +294,31 @@ impl Land {
             runoff,
             wide,
         }
+    }
+
+    fn find_cliffs(&self, warm: &[f64], biomes: &[u8]) -> Cliffs {
+        let grid = &self.grid;
+        let wide = |c: usize| {
+            let (x, y) = grid.place(c);
+            (x / self.wide.h, y / self.wide.h)
+        };
+        let valley = |c: usize| {
+            let [runoff] = self.wide.between(|k| [self.runoff[k]], wide(c));
+            self.wet[c] || self.flow[c] as f64 > VALLEY * runoff / YEAR
+        };
+        Cliffs::new(
+            self.seed,
+            *grid,
+            Atlas {
+                top: &self.top,
+                kinds: &self.rock,
+                biomes,
+            },
+            |c| self.next(c),
+            valley,
+            |c| self.falls(c)[2],
+            |c| self.wide.between(|k| [warm[k]], wide(c))[0],
+        )
     }
 
     /// Ground of one cell of the atlas, and the soil on it.
@@ -354,8 +396,8 @@ pub(crate) struct Setting {
     pub bed: Vec<f32>,
     /// Water that each cell adds.
     pub rain: Vec<f32>,
-    /// Kind of rock, which tells how easily it wears.
-    pub rock: Vec<u8>,
+    /// How easily the rock wears, in parts of `WEARS`.
+    pub wears: Vec<u8>,
 }
 
 impl Setting {
@@ -380,10 +422,12 @@ impl Setting {
             *z = z.min(*bed);
         }
         // The limits of the rocks do not follow the cells either.
-        let rock = frame.each(|c| {
+        let wears = frame.each(|c| {
             let (x, y) = frame.place(c);
             let [u, v] = [0, 1].map(|k| 110.0 * land.bends[k].at(y, x));
-            land.rock[land.cell(x + u, y + v)]
+            let own = ease(land.rock[land.cell(x + u, y + v)]);
+            let uneven = land.cliffs.as_ref().map_or(1.0, |cliffs| cliffs.wear(x, y));
+            (own * uneven as f32).min(FASTEST).mul_add(WEARS, 0.5) as u8
         });
         Setting {
             fixed: wet.clone(),
@@ -391,7 +435,7 @@ impl Setting {
                 let (x, y) = frame.place(c);
                 (land.runoff_at(x, y) * frame.h * frame.h / YEAR) as f32
             }),
-            rock,
+            wears,
             wet,
             river,
             bed,
@@ -407,6 +451,11 @@ impl Setting {
         }
     }
 }
+
+/// The weakest crack wears no faster, or the ground would jump from round to round.
+const FASTEST: f32 = 1.5;
+/// Steps of `Setting::wears` in 1.
+pub(crate) const WEARS: f32 = 100.0;
 
 /// Part of the work of the water that wears a rock.
 pub(crate) fn ease(rock: u8) -> f32 {
@@ -614,6 +663,23 @@ impl Land {
                 }
             }
         }
+        if let Some(cliffs) = &self.cliffs {
+            let frame = frame(LEVELS[last].0);
+            let held: Vec<bool> = wet
+                .iter()
+                .zip(&bed)
+                .map(|(w, b)| *w || b.is_finite())
+                .collect();
+            let start = Instant::now();
+            cliffs.set(
+                frame.corner,
+                (frame.n, frame.h),
+                &mut state.z,
+                &mut state.soil,
+                &held,
+            );
+            spent += start.elapsed().as_secs_f64();
+        }
         self.renew(&frame(LEVELS[last].0), &mut state, &wet, &bed);
         Patch {
             erosion: spent,
@@ -738,6 +804,19 @@ impl Land {
             let rib = |w: &f64| ribs::at(self.seed ^ *w as u64, *w, place, fall);
             ribs.iter().map(rib).sum::<f64>() as f32
         });
+        // Rugged land is made of blocks of rock, and streams find the cracks between them.
+        if let (0, Some(cliffs)) = (level, &self.cliffs) {
+            let blocks = frame.each(|c| {
+                let (x, y) = frame.place(c);
+                let rugged = ramp((self.between(x, y, rough)[0] - 0.2) / 0.6);
+                if rugged > 0.0 {
+                    (BLOCKS * rugged * cliffs.blocks(x, y)) as f32
+                } else {
+                    0.0
+                }
+            });
+            z.iter_mut().zip(blocks).for_each(|(z, more)| *z += more);
+        }
         let all = z.iter_mut().zip(add).zip(more);
         all.for_each(|((z, add), more)| *z += add + more);
     }
@@ -928,7 +1007,7 @@ impl State {
                     let work = work(c);
                     let most = (0.18 * h * slope[c]).min(0.065 * h * power[c]);
                     let lifted = soil[c].min((2.0 * work).max(most));
-                    out[j] = lifted + (work - 0.5 * lifted).max(0.0) * ease(set.rock[c]);
+                    out[j] = lifted + (work - 0.5 * lifted).max(0.0) * set.wears[c] as f32 / WEARS;
                 }
             });
             let taken = |soil: &mut Vec<f32>, z: &mut Vec<f32>, load: &[f32]| {
