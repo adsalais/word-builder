@@ -24,6 +24,7 @@ pub mod lakes;
 pub mod landforms;
 pub mod life;
 pub mod local;
+pub mod mud;
 pub mod niches;
 pub mod noise;
 pub mod picture;

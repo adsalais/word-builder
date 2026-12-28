@@ -12,6 +12,7 @@ use crate::cliffs::{Atlas, Cliffs, VALLEY};
 use crate::craters::Crater;
 use crate::gpu::Gpu;
 use crate::grid::{Grid, ramp};
+use crate::mud::Ground;
 use crate::noise::Noise;
 use crate::ribs;
 use crate::rivers::section;
@@ -38,6 +39,13 @@ const LOOSE: f32 = 0.01;
 pub(crate) const SETTLE: f32 = 1.0;
 /// How far the load may settle above the ground of the atlas, in metres.
 const FILL: f32 = 2.0;
+/// Where less than this part of the atlas around is water, the ground is a bank that stands
+/// over it. The water goes on under it as far as `UNDER`, and beyond `FALLS` it falls away by
+/// `BANK_FALLS` metres for each metre: a cell of 41 m is an eighth of one of the atlas.
+const BANK: f32 = 0.5;
+const UNDER: f32 = 0.3;
+const FALLS: f32 = 0.06;
+const BANK_FALLS: f32 = 0.7;
 /// How far the blocks of rock stand out before the first round, as a part of what they do in walls.
 const BLOCKS: f64 = 0.3;
 /// Around a cell, as (row, column). `7 - k` is the opposite of `k`.
@@ -480,7 +488,50 @@ impl Land {
         })
     }
 
-    /// Surface of the lakes and the sea, `times` cells to one of the atlas. None on land.
+    /// For each cell near a shore, how much of the atlas around it is water, and the surface
+    /// of that water. It is level, even between two lakes: that of the closest one.
+    fn margins(&self, frame: &Frame) -> Vec<Option<(f32, f32)>> {
+        frame.each(|c| {
+            let (x, y) = frame.place(c);
+            let [part] = self.between(x, y, |k| [self.wet[k] as u8 as f64]);
+            if part == 0.0 {
+                return None;
+            }
+            // (The four cells whose middles are around, and how close each is.)
+            let split = |v: f64| {
+                let v = v / self.grid.h - 0.5;
+                (v.floor() as isize, v - v.floor())
+            };
+            let ((j, t), (i, u)) = (split(x), split(y));
+            let four = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(a, b)| {
+                let c =
+                    inside(i + a, self.grid.rows) * self.grid.cols + inside(j + b, self.grid.cols);
+                let near = |far: f64, k: isize| if k == 0 { 1.0 - far } else { far };
+                (near(u, a) * near(t, b), c)
+            });
+            let wet = four.into_iter().filter(|v| self.wet[v.1]);
+            let (_, c) = wet.max_by(|a, b| a.0.total_cmp(&b.0))?;
+            Some((part as f32, self.top[c]))
+        })
+    }
+
+    /// Keep the water in: no dry ground beyond a shore is lower than the water beside it.
+    /// Erosion and the deep beds next to steep coasts would leave holes there.
+    fn bank(&self, frame: &Frame, z: &mut [f32], bed: &[f32]) {
+        for (c, margin) in self.margins(frame).into_iter().enumerate() {
+            let Some((part, level)) = margin.filter(|m| m.0 < BANK) else {
+                continue;
+            };
+            // (Rivers come in and go out just above it.)
+            let river = bed.get(c).is_some_and(|b| b.is_finite());
+            let above = if river { 0.05 } else { 0.3 };
+            let away = (FALLS - part).max(0.0) * self.grid.h as f32;
+            z[c] = z[c].max(level + above - BANK_FALLS * away);
+        }
+    }
+
+    /// Surface of the lakes and the sea, `times` cells to one of the atlas. It goes on under
+    /// the land as far as the banks: the shore is where the ground rises over it. None further.
     pub fn waters(
         &self,
         (east, north): (usize, usize),
@@ -492,14 +543,28 @@ impl Land {
             n: side * times,
             h: self.grid.h / times as f64,
         };
-        let shores = self.shores(&frame);
-        shores
-            .into_iter()
-            .map(|(wet, level)| wet.then_some(level))
+        let margins = self.margins(&frame).into_iter();
+        margins
+            .map(|m| m.filter(|m| m.0 >= UNDER).map(|m| m.1))
             .collect()
     }
 
-    /// The same for one cell of the atlas.
+    /// How muddy the water is on each cell of the atlas (`mud.rs`).
+    pub fn mud(&self) -> Vec<f32> {
+        let ground = Ground {
+            grid: &self.grid,
+            top: &self.top,
+            wet: &self.wet,
+            sea: &self.sea,
+            flow: &self.flow,
+            soil: &self.soil,
+            hard: &|c| KINDS[self.rock[c] as usize].strength as f32,
+            next: &|c| self.next(c),
+        };
+        ground.mud()
+    }
+
+    /// The surface of the water on one cell of the atlas.
     pub fn water(&self, c: usize) -> Option<f32> {
         self.wet[c].then_some(self.top[c])
     }
@@ -681,6 +746,7 @@ impl Land {
             spent += start.elapsed().as_secs_f64();
         }
         self.renew(&frame(LEVELS[last].0), &mut state, &wet, &bed);
+        self.bank(&frame(LEVELS[last].0), &mut state.z, &bed);
         Patch {
             erosion: spent,
             frame: frame(LEVELS[last].0),
