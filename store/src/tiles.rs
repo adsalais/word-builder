@@ -32,6 +32,8 @@ pub const STEP: f32 = 1.0 / 16.0;
 pub const DRY: i32 = i32::MIN;
 /// What a cell of `Bare` holds where all is rock.
 pub const ALL_BARE: i32 = 255;
+/// What a cell of `Mud` holds in the muddiest water.
+pub const ALL_MUD: i32 = 255;
 
 /// Side in metres of a cell of `level`: 2^level cm.
 pub fn side(level: u32) -> f64 {
@@ -60,6 +62,9 @@ pub enum Layer {
     /// Share of the ground that is bare rock, as it is too steep for anything else: none at
     /// 0, all at `ALL_BARE`. The finest cells are of 82 m: tiles under them repeat them.
     Bare,
+    /// How muddy the water is, from 0 (clear) to `ALL_MUD`: of the lakes, the sea and the
+    /// rivers. The finest cells are those of the atlas.
+    Mud,
 }
 
 enum Kind {
@@ -73,7 +78,7 @@ enum Kind {
 }
 
 impl Layer {
-    pub const ALL: [Layer; 7] = [
+    pub const ALL: [Layer; 8] = [
         Layer::Height,
         Layer::Soil,
         Layer::Ice,
@@ -81,10 +86,14 @@ impl Layer {
         Layer::Biome,
         Layer::Rock,
         Layer::Bare,
+        Layer::Mud,
     ];
 
     pub fn name(self) -> &'static str {
-        ["heights", "soil", "ice", "water", "biomes", "rocks", "bare"][self as usize]
+        let names = [
+            "heights", "soil", "ice", "water", "biomes", "rocks", "bare", "mud",
+        ];
+        names[self as usize]
     }
 
     fn kind(self) -> Kind {
@@ -96,6 +105,7 @@ impl Layer {
             Layer::Ice => Kind::Mean { loss: 8, rough: 4 },
             // The game frays the borders of rock, which hides much.
             Layer::Bare => Kind::Mean { loss: 12, rough: 4 },
+            Layer::Mud => Kind::Mean { loss: 3, rough: 1 },
             _ => Kind::Sort,
         }
     }

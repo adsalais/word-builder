@@ -39,6 +39,7 @@ Diverse and surprising landscapes matter more than physical accuracy.
   the fine relief.
   `local.rs` carves finer cells into a region of a saved atlas, `gpu.rs` and
   `erode.wgsl` do the erosion itself on the graphics card.
+  `mud.rs` tells how muddy the water is, down the rivers and out into the sea.
   `whole.rs` carves the whole world at 82 m, in chunks that advance together.
   `seams.rs` joins the chunks of the finer cells. `courses.rs` turns the rivers into
   curves. `sheet.rs` writes what the game must know of a world, and where it starts.
@@ -286,10 +287,18 @@ A tile that adds nearly nothing is left out with those under it.
   depth of soil does not tell it, as the steepest faces still hold some. It stops at
   82 m, since the game frays its borders with noise.
   Ribs hold more of it than the gullies between them, where snow gathers (`RIBS` in `bake.rs`).
+- `mud` tells how muddy water is, at 328 m: lakes, sea and rivers (`mud.rs`). Rivers are clear in
+  the mountains and cloud as they go down, more on soft and deep ground. Lakes let it sink,
+  mouths cloud what they run into, waves stir some up along the shores. Islets give none, or
+  the reefs would lie in cloudy water.
+- The carved ground says where a shore is, not the cells of the atlas. `water` goes on under the
+  land for up to 230 m (`UNDER` in `local.rs`), and `Land::bank` keeps all ground beyond higher than
+  it, as nothing else does: erosion and deep beds left holes 40 m lower than the sea beside.
 - `about` holds the sheet: seed, size, finest level, start, names and colours of the
   biomes, and the wonders. It is written last, so a world without one was not finished.
   Raise `FORMAT` in `about.rs` when tiles change, and `OLDEST` when older worlds can no
-  longer be read. Format 1 has lower mountains and no `bare`.
+  longer be read. Format 1 has lower mountains and no `bare`. Before format 3
+  half of the finest shore cells were lower than the water beside them, and there was no `mud`.
 - `Store::area` reads a block of tiles and each parent once: 40% less time than one by one.
 - `rivers` holds curves, not cells: points with place, surface and flow, in tiles of level 15
   (all rivers), 16 (from 1 m3/s) and 17 (from 10 m3/s).

@@ -14,7 +14,7 @@ use world_builder::seams::Row;
 use world_builder::sheet;
 use world_builder::whole::Whole;
 use world_store::tiles::{
-    self, ALL_BARE, ATLAS, DRY, Layer, Region, Store, TOP, Wide, to_soil, to_steps,
+    self, ALL_BARE, ALL_MUD, ATLAS, DRY, Layer, Region, Store, TOP, Wide, to_soil, to_steps,
 };
 
 const USAGE: &str = "\
@@ -159,7 +159,9 @@ fn bake(world: &str, depth: usize, folder: &Path, most: Option<usize>) -> Result
     }
     progress::part(1.0, "rocks, biomes and rivers are written down");
     let same = load(Path::new(world), &["fine_ice", "fine_biome", "fine_rock"])?;
-    let mut all = vec![heights, soils, waters, bares];
+    let mud = land.mud();
+    let muds = atlas(Layer::Mud, &|c| (mud[c] * ALL_MUD as f32).round() as i32);
+    let mut all = vec![heights, soils, waters, bares, muds];
     let kinds = [Layer::Ice, Layer::Biome, Layer::Rock];
     all.extend(kinds.into_iter().zip(same).map(|(layer, from)| {
         let values = match from.values {

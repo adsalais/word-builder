@@ -5,7 +5,8 @@ use std::str::FromStr;
 
 /// To be raised when tiles can no longer be read as before.
 /// 2: mountains have their true height, and `Layer::Bare` tells where they are rock.
-pub const FORMAT: u32 = 2;
+/// 3: shores follow the ground of the finest cells, and `Layer::Mud` tells how clear the water is.
+pub const FORMAT: u32 = 3;
 /// The oldest that can still be read: a reader finds which one in `About::format`.
 pub const OLDEST: u32 = 1;
 
@@ -145,11 +146,11 @@ mod tests {
         assert_eq!(text.parse(), Ok(about.clone()));
         assert_eq!(format!("{text}later 3\n").parse(), Ok(about));
         let other = |n: u32| {
-            text.replace("format 2", &format!("format {n}"))
+            text.replace(&format!("format {FORMAT}"), &format!("format {n}"))
                 .parse::<About>()
         };
         assert_eq!(other(1).map(|a| a.format), Ok(1));
-        assert!(other(3).is_err() && other(0).is_err());
+        assert!(other(FORMAT + 1).is_err() && other(0).is_err());
         assert!(
             text.replace("size 2304", "size x")
                 .parse::<About>()
