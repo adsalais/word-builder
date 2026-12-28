@@ -59,13 +59,13 @@ const TROUGH: [[f64; 2]; 6] = [
     [1.05, 1.12],
     [1.9, 1.9],
 ];
-/// The same for the edge of a table of the desert, where 1 is its top: a long apron, and a wall
-/// under the top.
+/// The same for the edge of a table of the desert, where 1 is its top: a short apron, and a wall
+/// of two thirds of the height.
 const TABLE: [[f64; 2]; 7] = [
     [0.0, 0.0],
-    [0.3, 0.12],
-    [0.62, 0.42],
-    [0.68, 0.92],
+    [0.35, 0.08],
+    [0.6, 0.2],
+    [0.68, 0.9],
     [0.85, 0.97],
     [1.0, 1.0],
     [1.5, 1.5],
