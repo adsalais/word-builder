@@ -137,7 +137,8 @@ Only a share of the slopes that could have walls get them (`share` in `cliffs.rs
 30% in most countries, down to 25% in rainforest. Outside deserts height changes it, from
 15 points less under 600 m to 30 more above 3800 m, so valleys stay open and summits are
 sheer. The user found valleys walled everywhere ugly. In deserts a wall is the edge of a table
-(`TABLE`): a sheer cap over a long apron, measured from the lowest ground around, not the river.
+(`TABLE`): sheer over two thirds of its height, over a short foot of sand (the user wanted more wall and less
+sand), measured from the lowest ground around, not the river.
 
 No rock is as hard everywhere: on the finer cells, the cracks between its blocks wear up to 1.5
 times as fast, more where water freezes in them. `wears` holds this for each cell, hills
