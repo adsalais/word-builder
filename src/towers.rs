@@ -91,6 +91,26 @@ pub fn coastal_rain(grid: &Grid, sea: &[bool], rain: &[f64]) -> Vec<f64> {
     })
 }
 
+/// Radius of each kind of group, the hardest to place first.
+pub(crate) const RADII: [(u8, f64); 6] = [
+    (DROWNED_TOWERS, 19000.0),
+    (RIVER_TOWERS, 17000.0),
+    (TEPUIS, 29000.0),
+    (PILLARS, 13000.0),
+    (SEA_STACKS, 20000.0),
+    (DRUMS, 11000.0),
+];
+
+/// What frays the border of a group.
+pub(crate) fn edges(seed: u64) -> [Noise; 2] {
+    [(231, 14000.0), (232, 5000.0)].map(|(key, w)| Noise::new(seed, key, w))
+}
+
+/// How far a place is inside a group, `far` of its radii from the middle: 0.6 is well inside.
+pub(crate) fn edge(edges: &[Noise; 2], far: f64, x: f64, y: f64) -> f64 {
+    1.0 - far + 0.4 * edges[0].at(x, y) + 0.2 * edges[1].at(x, y)
+}
+
 impl Towers {
     pub fn new(country: &Country) -> Self {
         /// Least score of a place. A wonder that fits nowhere is left out.
@@ -222,14 +242,7 @@ impl Towers {
         let mut list: Vec<Group> = Vec::new();
         let mut verdicts = Vec::new();
         // The hardest to place come first.
-        for (kind, radius) in [
-            (DROWNED_TOWERS, 19000.0),
-            (RIVER_TOWERS, 17000.0),
-            (TEPUIS, 29000.0),
-            (PILLARS, 13000.0),
-            (SEA_STACKS, 20000.0),
-            (DRUMS, 11000.0),
-        ] {
+        for (kind, radius) in RADII {
             let far = |c: &usize| {
                 let (x, y) = grid.place(*c);
                 list.iter()
@@ -268,7 +281,7 @@ impl Towers {
                 });
             }
         }
-        let edges = [(231, 14000.0), (232, 5000.0)].map(|(key, w)| Noise::new(seed, key, w));
+        let edges = edges(seed);
         let near = each(n, |c| {
             let (x, y) = grid.place(c);
             for (k, group) in list.iter().enumerate() {
@@ -276,7 +289,7 @@ impl Towers {
                 if far > 1.7 || taken[c] {
                     continue;
                 }
-                let edge = 1.0 - far + 0.4 * edges[0].at(x, y) + 0.2 * edges[1].at(x, y);
+                let edge = edge(&edges, far, x, y);
                 let ground = match group.kind {
                     DROWNED_TOWERS | SEA_STACKS => ramp((z[c] + 90.0) / 30.0),
                     _ => ramp(z[c] / 4.0),
@@ -546,9 +559,9 @@ fn cliffs(
 }
 
 /// Shape of a kind of hills.
-struct Look {
+pub(crate) struct Look {
     /// Height of the highest.
-    high: f64,
+    pub(crate) high: f64,
     /// Space between two hills.
     apart: f64,
     /// Radius of the smallest and of the largest.
@@ -562,7 +575,7 @@ struct Look {
     gather: f64,
 }
 
-const TOWER: Look = Look {
+pub(crate) const TOWER: Look = Look {
     high: 370.0,
     apart: 880.0,
     wide: (170.0, 360.0),
@@ -573,7 +586,7 @@ const TOWER: Look = Look {
 };
 
 /// Huge and smooth, in a few tight families.
-const DRUM: Look = Look {
+pub(crate) const DRUM: Look = Look {
     high: 420.0,
     apart: 1050.0,
     wide: (270.0, 520.0),
@@ -584,7 +597,7 @@ const DRUM: Look = Look {
 };
 
 /// Thin and tall, in crowds.
-const PILLAR: Look = Look {
+pub(crate) const PILLAR: Look = Look {
     high: 430.0,
     apart: 520.0,
     wide: (120.0, 230.0),
@@ -595,7 +608,7 @@ const PILLAR: Look = Look {
 };
 
 /// Thin, and alone in the sea.
-const STACK: Look = Look {
+pub(crate) const STACK: Look = Look {
     high: 190.0,
     apart: 650.0,
     wide: (85.0, 170.0),
@@ -605,8 +618,40 @@ const STACK: Look = Look {
     gather: 0.6,
 };
 
+/// The smaller ones among those, that only the finest cells can hold.
+pub(crate) const SMALL_TOWER: Look = Look {
+    high: 210.0,
+    apart: 430.0,
+    wide: (75.0, 150.0),
+    ..TOWER
+};
+pub(crate) const SMALL_DRUM: Look = Look {
+    high: 260.0,
+    apart: 560.0,
+    wide: (90.0, 200.0),
+    left: 0.1,
+    ..DRUM
+};
+pub(crate) const SMALL_PILLAR: Look = Look {
+    high: 330.0,
+    apart: 270.0,
+    wide: (45.0, 105.0),
+    wall: 0.35,
+    left: 0.15,
+    gather: 2.4,
+    ..PILLAR
+};
+pub(crate) const SMALL_STACK: Look = Look {
+    high: 95.0,
+    apart: 330.0,
+    wide: (45.0, 85.0),
+    wall: 0.3,
+    left: 0.25,
+    ..STACK
+};
+
 /// Hills of limestone, from clusters that touch to towers that stand alone.
-struct Hills {
+pub(crate) struct Hills {
     look: &'static Look,
     seed: u64,
     crowd: Noise,
@@ -615,13 +660,13 @@ struct Hills {
 }
 
 impl Hills {
-    fn new(seed: u64, look: &'static Look) -> Self {
+    pub(crate) fn new(seed: u64, look: &'static Look) -> Self {
         Hills {
             look,
             seed,
             crowd: Noise::new(seed, 233, 6500.0),
             tall: Noise::new(seed, 234, 4200.0),
-            rim: Noise::new(seed, 235, 330.0),
+            rim: Noise::new(seed, 235, look.apart.min(880.0) * 0.375),
         }
     }
 
@@ -639,7 +684,7 @@ impl Hills {
     }
 
     /// Mean height over a cell of side `h`.
-    fn mean(&self, h: f64, (x, y): (f64, f64), young: f64, part: f64) -> f64 {
+    pub(crate) fn mean(&self, h: f64, (x, y): (f64, f64), young: f64, part: f64) -> f64 {
         let times = (h / 50.0).round() as usize;
         let step = |k: usize| h * ((k as f64 + 0.5) / times as f64 - 0.5);
         let sum: f64 = (0..times * times)
@@ -650,7 +695,7 @@ impl Hills {
 
     /// Height from 0 to about 1. `young` hills still touch. Towards the border of a
     /// group, where `part` falls to 0, they are fewer and lower.
-    fn at(&self, x: f64, y: f64, young: f64, part: f64) -> f64 {
+    pub(crate) fn at(&self, x: f64, y: f64, young: f64, part: f64) -> f64 {
         let Look {
             apart,
             wide,

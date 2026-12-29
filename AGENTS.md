@@ -19,6 +19,7 @@ Diverse and surprising landscapes matter more than physical accuracy.
   `dunes.rs` finds where the wind gathers the sand of the deserts, and lays the
   dunes on the fine relief.
   `wonders.rs` names the natural wonders and places the lagoon dunes.
+  `standing.rs` gives the towers their true shape on the finest cells.
   `towers.rs` places the wonders made of towers of rock, and the common hills of
   limestone.
   `hollows.rs` makes the wonders that hold water: the giant crater, the ring lake
@@ -294,6 +295,8 @@ A tile that adds nearly nothing is left out with those under it.
   the mountains and cloud as they go down, more on soft and deep ground. Lakes let it sink,
   mouths cloud what they run into, waves stir some up along the shores. Islets give none, or
   the reefs would lie in cloudy water.
+- Lakes that touch have one surface (`level_out` in `local.rs`): each cell of the lagoon dunes had its own, and
+  the game drew their water in triangles.
 - The carved ground says where a shore is, not the cells of the atlas. `water` goes on under the
   land for up to 230 m (`UNDER` in `local.rs`), and `Land::bank` keeps all ground beyond higher than
   it, as nothing else does: erosion and deep beds left holes 40 m lower than the sea beside.
@@ -357,7 +360,9 @@ the kinds that are missing.
 2 to 5 and 7 are steps of one story: cracks open in a thick rock and its walls
 move back. They come after the erosion of the fine relief, as rain sinks into
 such rock. Their walls are thinner than its cells, so it holds their mean height.
-`Hills` in `towers.rs` gives their true shape to the local terrain.
+`standing.rs` stands them up again in their true shape on the finest cells, from the same places, with
+smaller ones between: without it erosion left round green hills. The plateau of the sea stacks gets its
+sea cliff there too. Tepuis are tables, and stay as they are.
 
 11, 12 and 15 are hollows of both maps, made by `World::hollow` after the last epoch.
 The balance of the lakes then fills them, so the crater and the delta need the right
