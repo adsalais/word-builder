@@ -45,6 +45,7 @@ pub mod sheet;
 pub mod shores;
 pub mod slopes;
 pub mod tables;
+pub mod standing;
 pub mod towers;
 pub mod volcano;
 pub mod whole;

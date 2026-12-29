@@ -9,6 +9,7 @@
 
 use crate::atlas::{Layer, Values, load};
 use crate::cliffs::{Atlas, Cliffs, VALLEY};
+use crate::standing::Standing;
 use crate::craters::Crater;
 use crate::gpu::Gpu;
 use crate::grid::{Grid, ramp};
@@ -76,6 +77,8 @@ pub struct Land {
     pub(crate) bends: [Noise; 2],
     shore: Noise,
     young: Vec<Young>,
+    /// Wonders made of towers.
+    standing: Vec<Standing>,
     /// None in tests.
     cliffs: Option<Cliffs>,
 }
@@ -120,6 +123,70 @@ impl Young {
             self.rest[at(i, self.first[1]) * self.wide + at(j, self.first[0])]
         };
         spline(side, x, y, read) + self.crater.height(x, y) + self.crater.grain(x, y)
+    }
+}
+
+/// Give lakes that touch one surface. The lagoons between the dunes stand each at the height of
+/// the water in the ground, some metres from one cell to the next: their sheets were cut along
+/// straight lines. Those that are nearly level become one, and a ridge of sand parts the others.
+fn level_out(z: &mut [f32], water: &mut [f32], sea: &[bool], cols: usize) {
+    /// Most that the surfaces of lakes that become one differ by.
+    const NEARLY: f32 = 2.5;
+    let rows = z.len() / cols;
+    let wet = |water: &[f32], c: usize| !sea[c] && water[c] > 0.5;
+    let beside = |c: usize| {
+        let (i, j) = (c / cols, c % cols);
+        let sides = [(0, 1), (1, 0), (1, 1), (1, -1)];
+        sides.into_iter().filter_map(move |(a, b): (usize, isize)| {
+            let j = j.checked_add_signed(b).filter(|&j| j < cols)?;
+            (i + a < rows).then_some((i + a) * cols + j)
+        })
+    };
+    let mut pairs: Vec<(f32, usize, usize)> = (0..z.len())
+        .filter(|&c| wet(water, c))
+        .flat_map(|c| beside(c).map(move |d| (c, d)))
+        .filter(|&(_, d)| wet(water, d))
+        .map(|(c, d)| ((z[c] + water[c] - z[d] - water[d]).abs(), c, d))
+        .collect();
+    if pairs.iter().all(|p| p.0 < 0.1) {
+        return;
+    }
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+    // (Each lake by one of its cells: its lowest and highest surface, and how large it is.)
+    let mut of: HashMap<usize, usize> = HashMap::new();
+    let mut lakes: HashMap<usize, (f32, f32, usize)> = HashMap::new();
+    fn first(of: &HashMap<usize, usize>, mut c: usize) -> usize {
+        while let Some(&up) = of.get(&c) {
+            c = up;
+        }
+        c
+    }
+    for &(_, c, d) in &pairs {
+        let [a, b] = [c, d].map(|c| first(&of, c));
+        if a == b {
+            continue;
+        }
+        let [x, y] = [a, b].map(|c| *lakes.entry(c).or_insert((z[c] + water[c], z[c] + water[c], 1)));
+        let both = (x.0.min(y.0), x.1.max(y.1), x.2 + y.2);
+        if both.1 - both.0 <= NEARLY {
+            of.insert(b, a);
+            lakes.insert(a, both);
+        }
+    }
+    let ends: Vec<(usize, usize)> = pairs.iter().flat_map(|p| [p.1, p.2]).map(|c| (c, first(&of, c))).collect();
+    let ends: HashMap<usize, usize> = ends.into_iter().collect();
+    for (&c, lake) in &ends {
+        let top = lakes[lake].0;
+        z[c] = top - water[c];
+    }
+    for (_, c, d) in pairs {
+        let [a, b] = [ends[&c], ends[&d]];
+        if a == b || !wet(water, c) || !wet(water, d) {
+            continue;
+        }
+        let dry = if lakes[&a].2 < lakes[&b].2 { c } else { d };
+        z[dry] = (z[c] + water[c]).max(z[d] + water[d]) + 1.5;
+        water[dry] = 0.0;
     }
 }
 
@@ -229,7 +296,7 @@ impl Land {
             Some(Values::F32(v)) => v,
             _ => panic!("layer of another type"),
         };
-        let [z, water, flow, soil, rain, warm, wide_z] = std::array::from_fn(|_| floats());
+        let [mut z, mut water, flow, soil, rain, warm, wide_z] = std::array::from_fn(|_| floats());
         let (Some(Values::Bool(sea)), Some(Values::U8(rock)), Some(Values::U8(biomes))) =
             (layers.next(), layers.next(), layers.next())
         else {
@@ -238,6 +305,7 @@ impl Land {
         let Some(Values::F64(wonders)) = layers.next() else {
             panic!("layer of another type");
         };
+        level_out(&mut z, &mut water, &sea, broad);
         let mut number = || match layers.next() {
             Some(Values::I32(v)) => v[0],
             _ => panic!("layer of another type"),
@@ -272,6 +340,16 @@ impl Land {
         for wonder in wonders.as_chunks::<4>().0 {
             let at = [wonder[1], wonder[2]];
             let crater = Crater::new(land.seed, wonder[0] as u8, at);
+            land.standing.extend(Standing::new(
+                land.seed,
+                wonder[0] as u8,
+                at,
+                &land.grid,
+                &land.z,
+                &land.sea,
+                &land.wet,
+                &land.flow,
+            ));
             land.young
                 .extend(crater.map(|c| Young::new(c, &land.grid, &land.z)));
         }
@@ -297,6 +375,7 @@ impl Land {
             shore: Noise::new(seed, 382, 180.0),
             turns: HashMap::new(),
             young: Vec::new(),
+            standing: Vec::new(),
             cliffs: None,
             grid,
             z,
@@ -812,6 +891,7 @@ impl Land {
             spent += start.elapsed().as_secs_f64();
         }
         self.renew(&frame(LEVELS[last].0), &mut state, &wet, &bed);
+        self.stand(&frame(LEVELS[last].0), &mut state, &wet, &bed);
         self.bank(&frame(LEVELS[last].0), &mut state.z, &bed);
         Patch {
             erosion: spent,
@@ -849,6 +929,52 @@ impl Land {
                 let change = part * (height - state.z[c]);
                 state.z[c] += change;
                 state.soil[c] = (state.soil[c] - change.abs()).max(0.0);
+            }
+        }
+    }
+
+    /// How much of the atlas round a place is the sea, smooth across its cells and uneven.
+    fn coast(&self, x: f64, y: f64) -> f64 {
+        let split = |v: f64| {
+            let v = v / self.grid.h;
+            let t = v - v.floor();
+            (v.floor() as isize - 1, [0.5 * (1.0 - t).powi(2), 0.75 - (t - 0.5).powi(2), 0.5 * t * t])
+        };
+        let ((j, across), (i, up)) = (split(x), split(y));
+        let sea = |a: usize, b: usize| {
+            let (i, j) = (inside(i + a as isize, self.grid.rows), inside(j + b as isize, self.grid.cols));
+            up[a] * across[b] * self.sea[i * self.grid.cols + j] as u8 as f64
+        };
+        let share: f64 = (0..9).map(|k| sea(k / 3, k % 3)).sum();
+        share + 0.35 * share * (1.0 - share) * 4.0 * self.shore.at(x, y)
+    }
+
+    /// Stand up the towers of the wonders, of which erosion has left round hills.
+    fn stand(&self, frame: &Frame, state: &mut State, wet: &[bool], bed: &[f32]) {
+        let wide = frame.n as f64 * frame.h;
+        for towers in &self.standing {
+            let at = towers.middle();
+            let away = |k: usize| {
+                let v = at[k] - frame.corner[k];
+                (-v).max(v - wide).max(0.0)
+            };
+            if away(0).max(away(1)) > towers.reach() {
+                continue;
+            }
+            let new = frame.each(|c| {
+                let (x, y) = frame.place(c);
+                let [sea] = self.between(x, y, |k| [self.sea[k] as u8 as f64]);
+                let lake = wet.get(c) == Some(&true) && sea < 0.5;
+                if lake || bed.get(c).is_some_and(|b| b.is_finite()) {
+                    return None;
+                }
+                towers.stand(x, y, state.z[c] as f64, sea, self.coast(x, y))
+            });
+            for (c, new) in new.into_iter().enumerate() {
+                let Some(new) = new else { continue };
+                let change = new as f32 - state.z[c];
+                state.z[c] += change;
+                state.soil[c] = (state.soil[c] - change.max(0.0)).max(0.0);
             }
         }
     }
@@ -1296,6 +1422,21 @@ pub(crate) mod tests {
         let rock = vec![LIMESTONE; z.len()];
         let runoff = vec![0.5; wide.cells()];
         Land::new(3, grid, (z, water, flow, soil), (sea, rock), (wide, runoff))
+    }
+
+    #[test]
+    fn lakes_that_touch_have_one_surface() {
+        let cols = 6;
+        let mut water = vec![0.0f32; 36];
+        let mut z = vec![9.0f32; 36];
+        // Two nearly level, one far lower beside them, and one alone.
+        for (c, top) in [(7, 10.0), (8, 11.0), (9, 4.0), (29, 7.0)] {
+            (z[c], water[c]) = (top - 2.0, 2.0);
+        }
+        level_out(&mut z, &mut water, &[false; 36], cols);
+        assert_eq!((z[7] + water[7], z[8] + water[8]), (10.0, 10.0));
+        assert_eq!((water[9], z[9]), (0.0, 11.5));
+        assert_eq!((z[29], water[29]), (5.0, 2.0));
     }
 
     #[test]
