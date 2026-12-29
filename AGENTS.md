@@ -309,14 +309,19 @@ A tile that adds nearly nothing is left out with those under it.
   biomes, and the wonders. It is written last, so a world without one was not finished.
   Raise `FORMAT` in `about.rs` when tiles change, and `OLDEST` when older worlds can no
   longer be read. Format 1 has lower mountains and no `bare`. Format 4 has carved rivers, and the game draws none in
-  older worlds. Before format 3
+  older worlds. Format 5 has their valleys and tells the game of bends, threads and mouths: it draws no rivers in
+  older ones. Before format 3
   half of the finest shore cells were lower than the water beside them, and there was no `mud`.
 - `Store::area` reads a block of tiles and each parent once: 40% less time than one by one.
 - `streams` holds the rivers from 0.2 m3/s on: a point every 4 m with place, level, width, speed and foam, in tiles of
   level 11, and every sixth in tiles of level 14 for the view from afar. `streams::cells` opens a tile into cells for the game.
-  Cells themselves took 1035 MB, the points take 60.
+  Each also has `bend` (-1 to 1), `braid` (parts into threads) and `sea` (has become the lake it runs into).
+  Cells themselves took 1035 MB, the points take 83.
+- A river lies under all the land beside it (`levels`), never on a dam: that is what looked wrong most. `sunk` says how deep it has cut into the plains, by its width and
+  the country, and `carve` cuts that valley: a level floor, bluffs, steep outside the bends and gentle inside. Side rivers cut down to meet it.
+- A dip one cell wide in the bed of a large river is no lake (`Land::drain`): they cut it into pieces that ended in ponds.
 
-World 42 down to 41 m takes 473 MB, 59 of them rivers. Before the walls and the carved rivers, in MB: heights 219, soil 89, bare rock 12.5, rivers 4.5, rocks 2.0, water
+World 42 down to 41 m takes 497 MB, 83 of them rivers. Before the walls and the carved rivers, in MB: heights 219, soil 89, bare rock 12.5, rivers 4.5, rocks 2.0, water
 0.9, biomes 0.6, ice 0.3, so 329. On the disk it takes up to 64 MB more: fjall keeps its last journal.
 
 ## Natural wonders
@@ -407,12 +412,17 @@ Profile the code when speed matters, rather than guess what is slow. Debug
 symbols go in a build of their own:
 
     CARGO_PROFILE_RELEASE_DEBUG=true cargo build --release --target-dir target/profile
-    perf record -g -o target/perf.data target/profile/release/world-builder --cell 18 --out target/profile/world.npz
+    perf record -o target/perf.data target/profile/release/world-builder --cell 18 --out target/profile/world.npz
     perf report -i target/perf.data
 
 `perf` needs `kernel.perf_event_paranoid` at 2 or lower to record our own
 programs. If `cat /proc/sys/kernel/perf_event_paranoid` shows more, ask the
 user to change it. Do not change it yourself, nor work around it.
+
+At 2, the kernel refuses call chains: with `-g` (or any `--call-graph`) `perf` says "Failure to open
+any events for recording", even for `true`. Without it, it works, and tells which functions are slow
+but not who calls them. To know the callers, ask the user for level 1. (Seen with perf 7.0.14 on
+Linux 7.0.0-48, December 2026.)
 
 A faster version must give the same world, byte for byte: keep an atlas from
 before, and compare all layers. Sums and ties depend on the order of the cells, so

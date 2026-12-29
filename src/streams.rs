@@ -12,6 +12,7 @@
 use crate::courses::Curve;
 use crate::grid::ramp;
 use crate::local::Land;
+use crate::rock;
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::f32::consts::PI;
@@ -23,9 +24,7 @@ pub const LEAST: f32 = 0.2;
 /// How far a line may leave the curve that the erosion went by (m), and the steps in which it looks.
 const ASIDE: usize = 14;
 const LOOK: f64 = 8.0;
-/// How far from the water the ground of 41 m is carved to it (m).
-const CARVED: f64 = 75.0;
-/// How high the ground beside stands over the water (m).
+/// How high the ground beside stands over the water of a brook (m).
 const SHORE: f32 = 0.5;
 const GRAVITY: f32 = 9.8;
 
@@ -37,11 +36,41 @@ pub trait Ground: Sync {
     fn lake(&self, x: f64, y: f64) -> Option<f32>;
 }
 
-/// Half the width and the depth of a river (m) by its flow (m3/s). Natural rivers are about
-/// 7 times the root of their flow wide.
-pub fn section(flow: f32) -> (f32, f32) {
-    let half = 0.5 * (1.8 + 7.0 * flow.sqrt());
-    (half, deep(half))
+/// Half the width of a river (m) by its flow (m3/s). Natural rivers are about
+/// 7 times the root of their flow wide. The small ones have more here, or they are lost in the land.
+pub fn section(flow: f32) -> f32 {
+    0.5 * (2.8 + 7.4 * flow.sqrt())
+}
+
+/// How far from the water of a river that wide the ground is carved to it (m).
+fn valley(half: f32) -> f64 {
+    (110.0 + 7.0 * half as f64).min(560.0)
+}
+
+/// How deep a river that wide has cut into its plain (m): from the land down to the water. In some countries hardly, in
+/// others the larger ones run in valleys far under the plain.
+fn sunk(half: f32, [x, y]: [f64; 2]) -> f32 {
+    let country = 0.25 + 0.75 * smooth(0.40, 0.72, 0.7 * over_map([x, y], 31_000.0, 55) + 0.3 * over_map([x, y], 9_000.0, 56));
+    ((0.6 + 0.24 * half) * (1.0 + 3.6 * country * smooth(4.0, 18.0, half))).min(46.0)
+}
+
+/// How high the shore stands over the water (m).
+fn shore(half: f32) -> f32 {
+    SHORE + (0.02 * half).min(1.0)
+}
+
+/// How a rock lies in the bed of a river: how much of it breaks into steps, and how much is left as blocks. Soft rock does neither.
+fn steps_and_blocks(rock: u8) -> [f32; 2] {
+    match rock {
+        rock::GRANITE | rock::GNEISS => [0.35, 1.0],
+        rock::BASALT | rock::ANDESITE | rock::RHYOLITE => [0.9, 0.8],
+        rock::LIMESTONE | rock::DOLOMITE | rock::MARBLE => [1.0, 0.5],
+        rock::SANDSTONE | rock::CLIFF | rock::CONGLOMERATE | rock::QUARTZITE => [1.0, 0.7],
+        rock::SCHIST | rock::SLATE => [0.7, 0.6],
+        rock::MORAINE | rock::SCREE => [0.2, 1.0],
+        rock::TUFF | rock::CHALK => [0.4, 0.3],
+        _ => [0.1, 0.25],
+    }
 }
 
 /// How a river ends.
@@ -148,13 +177,13 @@ fn courses(land: &Land, ice: &[f32]) -> Vec<Vec<Course>> {
     out
 }
 
-/// The highest that never rises on the way and is as near to `want` as can be: to cut costs one, to fill four times as much.
+/// The highest that never rises on the way and is as near to `want` as can be: to cut costs one, to fill twelve times as much.
 fn falling(want: &[f32]) -> Vec<f32> {
     let mut out: Vec<f32> = want.to_vec();
     for _ in 0..4 {
         let mut blocks: Vec<(f64, f64, usize)> = Vec::new();
         for (&v, &now) in want.iter().zip(&out) {
-            let weight = if now > v { 4.0 } else { 1.0 };
+            let weight = if now > v { 12.0 } else { 1.0 };
             blocks.push((v as f64 * weight, weight, 1));
             while blocks.len() > 1 {
                 let (a, b) = (blocks[blocks.len() - 2], blocks[blocks.len() - 1]);
@@ -252,7 +281,7 @@ impl<G: Ground> Tracer<'_, G> {
         };
         let mut from = vec![[0u8; WAYS]; at.len()];
         let mut cost = [0.0f32; WAYS];
-        for k in 0..at.len() {
+        for (k, came) in from.iter_mut().enumerate() {
             let high: [f32; WAYS] = std::array::from_fn(|o| {
                 let [x, y] = place(k, o);
                 self.ground.at(x, y)
@@ -261,13 +290,13 @@ impl<G: Ground> Tracer<'_, G> {
             let was = cost;
             for o in 0..WAYS {
                 let (mut best, mut way) = (f32::MAX, o);
-                for p in o.saturating_sub(2)..=(o + 2).min(WAYS - 1) {
-                    let v = was[p] + 0.35 * (p as f32 - o as f32).powi(2);
+                for (p, was) in was.iter().enumerate().take(o + 3).skip(o.saturating_sub(2)) {
+                    let v = was + 0.35 * (p as f32 - o as f32).powi(2);
                     if v < best {
                         (best, way) = (v, p);
                     }
                 }
-                from[k][o] = way as u8;
+                came[o] = way as u8;
                 let out = (o as f32 - ASIDE as f32) / ASIDE as f32;
                 cost[o] = best + (high[o] - low).min(25.0) + 0.4 * out * out;
             }
@@ -294,7 +323,7 @@ impl<G: Ground> Tracer<'_, G> {
             let (low, high) = heights.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
             let (up, down) = (at[k.saturating_sub(20)], at[(k + 20).min(last)]);
             let falls = (self.ground.at(up[0], up[1]) - self.ground.at(down[0], down[1])) / apart(up, down).max(1.0) as f32;
-            *free = (1.0 - smooth(1.0, 4.0, high - low)) * (1.0 - smooth(0.004, 0.02, falls));
+            *free = (1.0 - smooth(2.0, 7.0, high - low)) * (1.0 - smooth(0.006, 0.03, falls));
         }
         // (Evenly, and none at the ends.)
         for _ in 0..12 {
@@ -304,17 +333,35 @@ impl<G: Ground> Tracer<'_, G> {
         }
         let mut turn = 0.0f32;
         for k in 1..at.len() {
-            let wide = 2.0 * section(flow[k]).0;
+            let wide = 2.0 * section(flow[k]);
             let step = apart(at[k - 1], at[k]) as f32;
             // (Each bend is as long and as wide as it likes, many hardly bend at all: even ones looked like a wave.)
             let bend = (turn / PI).floor();
             let luck = |kind| lot(bend as i64, of, kind);
             turn = (turn + PI * step / (5.5 * wide.max(9.0) * (0.5 + 1.5 * luck(21) * luck(23)))).min((bend + 1.0) * PI + 1e-3);
             let ends = smooth(0.0, 12.0, k.min(last - k) as f32);
-            let much = (2.3 * wide).min(95.0) * (0.5 + 1.5 * luck(21) * luck(23)).min(1.3) * (0.08 + 0.92 * luck(22));
+            let much = (2.5 * wide).min(170.0) * (0.5 + 1.5 * luck(21) * luck(23)).min(1.3) * (0.08 + 0.92 * luck(22));
             let push = (much * free[k] * ends * (turn + 0.35 * turn.sin()).sin()) as f64;
             at[k] = [0, 1].map(|a| at[k][a] + ways[k][a] * push);
         }
+    }
+
+    /// Small turns this way and that, where stones and rock are in the way: none of its bends is gone from the steep places then.
+    fn wander(&self, at: &mut [[f64; 2]], flow: &[f32], step: f64, of: i64) {
+        let ways = asides(at);
+        let last = at.len() - 1;
+        for k in 1..last {
+            let far = k as f64 * step;
+            let wide = 2.0 * section(flow[k]) as f64;
+            // (Most of a noise is near its mean: drawn out, or whole stretches had no turn.)
+            let turns = smooth(0.2, 0.8, 0.7 * uneven(far / (6.5 * wide + 16.0), of, 31) + 0.3 * uneven(far / (3.0 * wide + 10.0), of, 32)) - 0.5;
+            let ends = smooth(0.0, 12.0, k.min(last - k) as f32) as f64;
+            // (And longer ones, that the straight run of a valley does not tell.)
+            let long = 0.7 * uneven(far / (15.0 * wide + 40.0), of, 33) + 0.3 * uneven(far / (31.0 * wide + 90.0), of, 34) - 0.5;
+            let push = ends * ((3.4 * wide).min(60.0) * turns as f64 + (8.0 * wide).min(120.0) * long as f64);
+            at[k] = [0, 1].map(|a| at[k][a] + ways[k][a] * push);
+        }
+        evened(at, 2);
     }
 
     /// The nearest spot of a line to a place, among those round the spot `near`.
@@ -337,7 +384,7 @@ impl<G: Ground> Tracer<'_, G> {
         let of = course.cells[0] as i64;
         let (raw, mut flow) = self.raw(course);
         let mut at = self.floor(&raw);
-        let widest = section(flow[flow.len() - 1]).0 as f64;
+        let widest = section(flow[flow.len() - 1]) as f64;
         evened(&mut at, 6);
         // Where it ends.
         let last = at.len() - 1;
@@ -363,12 +410,27 @@ impl<G: Ground> Tracer<'_, G> {
             // (The last stretch leans over to it.)
             let miss = [0, 1].map(|a| goal[a] - at[last][a]);
             let long = (miss[0].hypot(miss[1]) * 2.5).max(200.0) / 16.0;
-            for k in 0..=last {
+            for (k, p) in at[..=last].iter_mut().enumerate() {
                 let t = ramp(1.0 - (last - k) as f64 / long);
-                at[k] = [0, 1].map(|a| at[k][a] + miss[a] * t);
+                *p = [0, 1].map(|a| p[a] + miss[a] * t);
             }
         } else if into.is_some() {
             into = None;
+        }
+        // (And it goes on out into the lake, as far as there is one, to become it there.)
+        if into.is_none() && let (Some(from), Some(mut p)) = (goal.or_else(|| lake(at[last]).map(|_| at[last])), Some(at[last])) {
+            let back = at[last.saturating_sub(12)];
+            let long = apart(back, from).max(1.0);
+            let way = [0, 1].map(|a| (from[a] - back[a]) / long * 16.0);
+            let far = 40.0 + 9.0 * widest;
+            while apart(p, from) < far {
+                p = [0, 1].map(|a| p[a] + way[a]);
+                if lake(p).is_none() {
+                    break;
+                }
+                at.push(p);
+                flow.push(flow[last]);
+            }
         }
         // (One that leaves a lake begins in it.)
         if lake(at[0]).is_none() && self.land.feeders(course.cells[0]).any(|a| self.land.wet[a])
@@ -383,6 +445,7 @@ impl<G: Ground> Tracer<'_, G> {
         // As smooth as it is wide: no bend is tighter than the water in it.
         let rounds = (0.6 * (widest / step).powi(2)) as usize + 3;
         evened(&mut at, rounds.min(80));
+        self.wander(&mut at, &flow, step, of);
         for _ in 0..rounds.min(80) + 10 {
             for k in 1..flow.len().saturating_sub(1) {
                 flow[k] = 0.25 * flow[k - 1] + 0.5 * flow[k] + 0.25 * flow[k + 1];
@@ -399,7 +462,7 @@ impl<G: Ground> Tracer<'_, G> {
                     continue;
                 }
                 let spot = &main.spots[self.on(main, at[n], on, near.min(400))];
-                let own = section(flow[n]).0;
+                let own = section(flow[n]);
                 if apart(at[n], spot.at) < (spot.half - 0.6 * own).max(0.35 * spot.half) as f64 {
                     at.truncate(n + 1);
                     flow.truncate(n + 1);
@@ -410,7 +473,7 @@ impl<G: Ground> Tracer<'_, G> {
             end_level = end_level.or(Some(main.spots[on].level));
         }
         let wet: Vec<bool> = at.iter().map(|&p| lake(p).is_some()).collect();
-        let more = (30.0 / STEP) as usize + (2.0 * section(flow[0]).0 as f64 / STEP) as usize;
+        let more = (30.0 / STEP) as usize + (2.0 * section(flow[0]) as f64 / STEP) as usize;
         let first = wet.iter().position(|w| !w)?.saturating_sub(more);
         let dry = wet.iter().rposition(|w| !w)?;
         let more = (40.0 / STEP) as usize + (7.0 * widest / STEP) as usize;
@@ -425,17 +488,24 @@ impl<G: Ground> Tracer<'_, G> {
         Some(self.run(at, flow, &level, (outlet.is_some(), mouth.map(|_| dry - first)), of))
     }
 
-    /// How high its water stands: a little under the ground, and never higher than before.
+    /// How high its water stands: under all the land beside it, the deeper the larger it is, and never higher than before.
     fn levels(&self, at: &[[f64; 2]], flow: &[f32], outlet: Option<f32>, end: Option<f32>) -> Vec<f32> {
         let ways = asides(at);
-        let want: Vec<f32> = at.iter().zip(flow).zip(&ways).map(|((p, &flow), way)| {
+        let last = at.len() - 1;
+        let want: Vec<f32> = at.iter().zip(flow).zip(&ways).enumerate().map(|(k, ((p, &flow), way))| {
             if let Some(lake) = self.ground.lake(p[0], p[1]) {
                 return lake;
             }
-            // (The lower of its banks tells how high it can stand.)
-            let off = (section(flow).0 + 4.0) as f64;
-            let [a, b, c] = [-off, 0.0, off].map(|off| self.ground.at(p[0] + way[0] * off, p[1] + way[1] * off));
-            0.5 * (b + a.min(c).min(b)) - SHORE
+            let half = section(flow);
+            // (The lowest of the land beside, or it would stand on a dam: further off that may be a little lower.)
+            let beside = |off: f64| self.ground.at(p[0] + way[0] * off, p[1] + way[1] * off);
+            let near = (half + 4.0) as f64;
+            let low = [(near, 0.0), (near + 26.0, 0.5), (near + 70.0, 1.6)].iter().fold(beside(0.0), |low, &(off, more)| low.min(beside(off) + more).min(beside(-off) + more));
+            // (It takes a while to cut in where it leaves a lake.)
+            let cut = if outlet.is_some() { smooth(0.0, 1500.0, k as f32 * STEP as f32) } else { 1.0 };
+            // (Nor may it cut deeper than what it falls until its end, by far.)
+            let deep = sunk(half, *p).min(end.map_or(f32::MAX, |end| (0.45 * (low - end)).max(SHORE)));
+            low - SHORE - (deep - SHORE).max(0.0) * cut
         }).collect();
         let mut level = falling(&want);
         if let Some(outlet) = outlet {
@@ -449,9 +519,62 @@ impl<G: Ground> Tracer<'_, G> {
             }
         }
         if let Some(end) = end {
+            // The river that it joins has cut deeper: it has followed, but for a high step.
+            let over = (level[last] - end).clamp(0.0, 48.0);
+            let long = (60.0 * over).min(1500.0);
+            if over > 0.1 {
+                level.iter_mut().enumerate().for_each(|(k, v)| {
+                    let near = 1.0 - ((last - k) as f32 * STEP as f32 / long).min(1.0);
+                    *v -= over * near * near;
+                });
+            }
             level.iter_mut().for_each(|v| *v = v.max(end));
         }
         level
+    }
+
+    /// How sharply it bends at each place, -1 to 1: as much as rivers do whose bends are some three times as wide as they.
+    fn bends(at: &[[f64; 2]], flow: &[f32]) -> Vec<f32> {
+        let last = at.len() - 1;
+        let mut bend: Vec<f32> = (0..=last).map(|k| {
+            let half = section(flow[k]) as f64;
+            let by = ((1.5 * half / STEP) as usize).max(4);
+            let (a, b, c) = (at[k.saturating_sub(by)], at[k], at[(k + by).min(last)]);
+            let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
+            let turn = (u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1]);
+            (turn / (by as f64 * STEP) * half.max(5.0) * 4.0).clamp(-1.0, 1.0) as f32
+        }).collect();
+        for _ in 0..6 {
+            for k in 1..last.max(1) {
+                bend[k] = 0.25 * bend[k - 1] + 0.5 * bend[k] + 0.25 * bend[k + 1];
+            }
+        }
+        bend
+    }
+
+    /// Where it parts into threads: on level valley floors that it falls along fast enough to carry gravel, here and there.
+    fn braids(&self, at: &[[f64; 2]], flow: &[f32], lean: &[(f32, f32)], of: i64) -> Vec<f32> {
+        const EVERY: usize = 12;
+        let ways = asides(at);
+        let last = at.len() - 1;
+        let some: Vec<f32> = (0..=last / EVERY + 1).map(|n| {
+            let k = (n * EVERY).min(last);
+            let (lean, far) = lean[k];
+            let much = smooth(2.5, 8.0, flow[k]) * smooth(0.0015, 0.004, lean) * (1.0 - smooth(0.016, 0.03, lean)) * smooth(0.36, 0.48, 0.75 * uneven(far as f64 / 4200.0, of, 5) + 0.25 * uneven(far as f64 / 1100.0, of, 6));
+            if much <= 0.0 {
+                return 0.0;
+            }
+            let own = self.ground.at(at[k][0], at[k][1]);
+            let rises = [-130.0, 130.0].map(|off| self.ground.at(at[k][0] + ways[k][0] * off, at[k][1] + ways[k][1] * off) - own);
+            much * (1.0 - smooth(9.0, 26.0, rises[0].max(rises[1])))
+        }).collect();
+        let mut out: Vec<f32> = (0..=last).map(|k| mix(some[k / EVERY], some[k / EVERY + 1], (k % EVERY) as f32 / EVERY as f32)).collect();
+        for _ in 0..200 {
+            for k in 1..last.max(1) {
+                out[k] = 0.25 * out[k - 1] + 0.5 * out[k] + 0.25 * out[k + 1];
+            }
+        }
+        out
     }
 
     /// Its water: pools, falls and cascades where it is steep, how wide, how fast and how white it is.
@@ -469,21 +592,24 @@ impl<G: Ground> Tracer<'_, G> {
         let mut steep = vec![0.0f32; count];
         let mut pool = vec![0.0f32; count];
         let mut found = Vec::new();
+        let kinds: Vec<[f32; 2]> = at.iter().map(|p| steps_and_blocks(self.land.rock[self.land.cell(p[0], p[1])])).collect();
+        let bends = Self::bends(at, flow);
         let mut k = 0;
         while k < last {
             let lean = slope(k);
             let luck = |kind| lot(at[k][0] as i64, at[k][1] as i64, kind);
-            if lean < 0.035 + 0.04 * luck(3) {
+            let [stepped, _] = kinds[k];
+            if lean < 0.018 + 0.04 * luck(3) + 0.08 * (1.0 - stepped) * luck(8) {
                 k += 1;
                 continue;
             }
             // A step: down by `high`, then on nearly level until the ground is as low.
-            let long = mix(14.0, 60.0, luck(4) * luck(5)) * (1.0 + 0.12 * flow[k].sqrt());
-            let high = (lean * long).clamp(0.6, 160.0);
+            let long = mix(12.0, 60.0, luck(4) * luck(5)) * (1.0 + 0.12 * flow[k].sqrt());
+            let high = (lean * long).clamp(0.4, 160.0);
             let next = (k + 1..=last).find(|&n| base[n] <= base[k] - high).unwrap_or(last);
             let (top, low) = (level[k].min(base[k]), base[next]);
             let room = next - k;
-            let sheer = luck(6) < 0.5 || high > 40.0;
+            let sheer = luck(6) < 0.15 + 0.6 * stepped || high > 40.0;
             let run = if sheer { 0.05 * high } else { high * mix(0.5, 1.5, luck(7)) };
             let run = ((run / step).round() as usize).clamp(1, (room / 2).max(1));
             let under = low + (0.008 * room as f32 * step).min(0.15 * (top - low));
@@ -504,7 +630,7 @@ impl<G: Ground> Tracer<'_, G> {
             for n in foot..=next {
                 let t = (n - foot) as f32 / (next - foot).max(1) as f32;
                 level[n] = mix(under, low, t);
-                let half = section(flow[n]).0;
+                let half = section(flow[n]);
                 pool[n] = if sheer { much } else { 0.6 * much } * (-((n - foot) as f32) * step / (5.0 * half)).exp();
             }
             if drop > 2.0 {
@@ -514,23 +640,38 @@ impl<G: Ground> Tracer<'_, G> {
             k = next;
         }
         let ways: Vec<(f32, f32)> = (0..count).map(|k| (slope(k), k as f32 * step)).collect();
+        let braids = self.braids(at, flow, &ways, of);
+        // How large the lake is that it comes to: it opens out no wider than suits that.
+        let open = mouth.map_or(0.0, |dry| {
+            let out = 14.0 * section(flow[dry]) as f64 + 150.0;
+            let round = (0..24).map(|k| (k as f64 * std::f64::consts::TAU / 24.0).sin_cos());
+            let wet = round.flat_map(|(sin, cos)| [0.5, 1.0].map(|far| [at[dry][0] + far * out * cos, at[dry][1] + far * out * sin])).filter(|p| self.ground.lake(p[0], p[1]).is_some());
+            smooth(0.15, 0.45, wet.count() as f32 / 48.0)
+        });
         let mut spots: Vec<Spot> = (0..count).map(|k| {
-            let (half, _) = section(flow[k]);
+            let braid = braids[k];
+            let half = section(flow[k]);
             let (lean, far) = ways[k];
-            let much = smooth(0.03, 0.25, lean);
+            let [_, blocks] = kinds[k];
+            // In the mountains it runs wide and shallow among its stones, and narrower again where it falls.
+            let steep_bed = smooth(0.008, 0.045, lean) * (0.45 + 0.55 * blocks) * (1.0 - braid);
             let wide = half as f64;
-            let bumps = 1.0 + 0.45 * (uneven(far as f64 / (24.0 + 9.0 * wide), of, 1) - 0.5) + 0.3 * (uneven(far as f64 / (12.0 + 3.0 * wide), of, 2) - 0.5);
-            // (Where it begins, a trickle; where it runs out into a lake, wider.)
+            let bumps = 1.0 + mix(0.5, 0.9, steep_bed) * (uneven(far as f64 / (24.0 + 9.0 * wide), of, 1) - 0.5) + mix(0.3, 0.6, steep_bed) * (uneven(far as f64 / (12.0 + 3.0 * wide), of, 2) - 0.5);
+            let spread = (1.0 + 1.1 * steep_bed / (1.0 + 0.03 * flow[k])) * (1.0 - 0.45 * smooth(0.10, 0.35, lean)) * (1.0 - 0.25 * falls[k]) * (1.0 + 4.2 * braid / (1.0 + 0.02 * flow[k]));
+            // (Where it begins, a trickle.)
             let begins = if from_lake { 1.0 } else { 0.08 + 0.92 * smooth(0.0, 160.0, far).sqrt() };
-            // (There its bed becomes narrower and shallower under the lake, or it ended in a round hole.)
-            let out = mouth.map_or(0.0, |dry| k.saturating_sub(dry) as f32 / (last - dry).max(1) as f32);
-            let ends = mouth.map_or(1.0, |dry| 1.0 + 0.8 * smooth(-7.0 * half, 2.0 * half, (k as f32 - dry as f32) * step)) * (1.0 - 0.95 * smooth(0.15, 1.0, out));
+            // Where it comes to a lake or the sea it opens out, and becomes that.
+            let past = mouth.map_or(f32::MIN, |dry| (k as f32 - dry as f32) * step);
+            let opens = 1.0 + 1.5 * open * smooth(-22.0 * half, 2.0 * half, past);
             Spot {
                 at: at[k],
                 level: level[k],
-                half: (half * bumps * begins * ends * (1.0 - 0.3 * much) * (1.0 + 0.45 * pool[k])).max(0.25),
-                rocky: smooth(0.02, 0.10, lean).max(pool[k]).max(steep[k]).min(1.0),
+                half: (half * bumps * begins * opens * spread * (1.0 + 0.45 * pool[k])).max(0.25),
+                rocky: (smooth(0.007, 0.05, lean) * (0.35 + 0.65 * blocks) * (1.0 - 0.7 * braid)).max(pool[k]).max(steep[k]).min(1.0),
                 falls: falls[k],
+                sea: smooth(-9.0 * half, 2.5 * half, past),
+                bend: bends[k],
+                braid,
                 ..Spot::default()
             }
         }).collect();
@@ -542,12 +683,18 @@ impl<G: Ground> Tracer<'_, G> {
         }
         // (Out in a lake it lies just over the lake's water, then sinks into it.)
         if let Some(dry) = mouth {
-            for k in dry..count {
-                let t = (k - dry) as f32 / (last - dry).max(1) as f32;
-                spots[k].level += mix(0.03, -0.12, smooth(0.1, 0.5, t));
+            for (k, spot) in spots[dry..count].iter_mut().enumerate() {
+                let t = k as f32 / (last - dry).max(1) as f32;
+                spot.level += mix(0.03, -0.12, smooth(0.1, 0.5, t));
             }
         }
-        timed(&mut spots, &falls, &foam);
+        // Rapids and calmer reaches, one after the other.
+        let rapid: Vec<f32> = (0..count).map(|k| {
+            let (lean, far) = ways[k];
+            let long = 14.0 + 7.0 * section(flow[k]) as f64;
+            smooth(0.004, 0.045, lean) * (0.25 + 0.75 * smooth(0.3, 0.6, uneven(far as f64 / long, of, 3) + 0.5 * smooth(0.03, 0.09, lean))) * (1.0 - 0.7 * braids[k])
+        }).collect();
+        timed(&mut spots, &falls, &foam, &rapid);
         let falls = found.into_iter().map(|(k, height)| {
             let at = spots[k].at;
             Fall { at: at.map(|v| v as f32), level: spots[k].level, height, half: spots[k].half, flow: flow[k] }
@@ -557,7 +704,7 @@ impl<G: Ground> Tracer<'_, G> {
 }
 
 /// How fast the water goes, how white it is, and how long it takes.
-fn timed(spots: &mut [Spot], falls: &[f32], white: &[f32]) {
+fn timed(spots: &mut [Spot], falls: &[f32], white: &[f32], rapid: &[f32]) {
     let (mut speed, mut foam) = (0.0f32, 0.0f32);
     let last = spots.len() - 1;
     for k in 0..spots.len() {
@@ -572,7 +719,7 @@ fn timed(spots: &mut [Spot], falls: &[f32], white: &[f32]) {
         } else {
             let own_speed = ((0.6 * deep(own.half)).powf(0.667) * lean.sqrt() / 0.05).clamp(0.25, 4.5);
             speed += (own_speed - speed) * if k == 0 { 1.0 } else { (long / (3.0 + 2.0 * own.half)).min(1.0) };
-            foam = (foam * (-long / speed / 3.5).exp()).max(0.85 * smooth(0.012, 0.09, lean));
+            foam = (foam * (-long / speed / 3.5).exp()).max(0.8 * rapid[k]).max(0.85 * smooth(0.02, 0.09, lean));
         }
         let long = long.hypot(before.level - own.level);
         spots[k].speed = speed;
@@ -615,13 +762,13 @@ impl Streams {
     }
 
     /// The pieces of all lines by the square of `wide` metres that they come near to (`reach` past the water).
-    pub fn squares(&self, wide: f64, reach: f64) -> Squares {
+    pub fn squares(&self, wide: f64, reach: impl Fn(f32) -> f64) -> Squares {
         const LONG: usize = 32;
         let mut map: HashMap<[u32; 2], Vec<Piece>> = HashMap::new();
         for (n, line) in self.lines.iter().enumerate() {
             for from in (0..line.spots.len().saturating_sub(1)).step_by(LONG) {
                 let to = (from + LONG).min(line.spots.len() - 1);
-                let [lo, hi] = self.span((n as u32, from as u32, to as u32), reach);
+                let [lo, hi] = self.span((n as u32, from as u32, to as u32), &reach);
                 let square = |v: f64| (v / wide).floor().max(0.0) as u32;
                 for j in square(lo[1])..=square(hi[1]) {
                     for i in square(lo[0])..=square(hi[0]) {
@@ -630,14 +777,14 @@ impl Streams {
                 }
             }
         }
-        Squares { wide, reach, map }
+        Squares { wide, map }
     }
 
     /// The box round a piece.
-    fn span(&self, (n, from, to): Piece, reach: f64) -> [[f64; 2]; 2] {
+    fn span(&self, (n, from, to): Piece, reach: &impl Fn(f32) -> f64) -> [[f64; 2]; 2] {
         let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
         for spot in &self.lines[n as usize].spots[from as usize..=to as usize] {
-            let out = spot.half as f64 + reach;
+            let out = spot.half as f64 + reach(spot.half);
             for (a, v) in spot.at.into_iter().enumerate() {
                 lo[a] = lo[a].min(v - out);
                 hi[a] = hi[a].max(v + out);
@@ -650,46 +797,50 @@ impl Streams {
         &self.lines[n as usize].spots[from as usize..=to as usize]
     }
 
-    /// Carve `n` by `n` cells of ground to the rivers, from the cell `first` on: no higher beside the water than its
-    /// valley allows, and no lower than its banks. `held` cells stay as they are.
+    /// Carve `n` by `n` cells of ground to the rivers, from the cell `first` on. Each has cut its valley: a level floor beside the
+    /// water, wider here and narrower there, then slopes up to the land around. `held` cells stay as they are.
     pub fn carve(&self, squares: &Squares, first: [usize; 2], n: usize, h: f64, z: &mut [f32], held: impl Fn(usize) -> bool + Sync) {
         let blocks = n / SIDE;
-        assert_eq!((squares.reach, squares.wide), (CARVED, SIDE as f64 * h));
-        let done: Vec<(usize, Vec<Cell>)> = (0..blocks * blocks).into_par_iter().filter_map(|b| {
+        assert_eq!(squares.wide, SIDE as f64 * h);
+        // For each cell the highest that it may be, and the lowest beside the nearest river.
+        type Limits = (f32, f32);
+        let done: Vec<(usize, Vec<Limits>)> = (0..blocks * blocks).into_par_iter().filter_map(|b| {
             let at = [first[0] / SIDE + b % blocks, first[1] / SIDE + b / blocks];
             let pieces = squares.map.get(&at.map(|v| v as u32))?;
-            Some((b, nearest(pieces.iter().map(|&p| self.piece(p)), at.map(|v| v as f64 * squares.wide), SIDE, h, CARVED)))
-        }).collect();
-        for (b, near) in done {
-            for (k, near) in near.into_iter().enumerate() {
-                let c = (b / blocks * SIDE + k / SIDE) * n + b % blocks * SIDE + k % SIDE;
-                if !near.is_there() || held(c) {
-                    continue;
+            let corner = at.map(|v| v as f64 * squares.wide);
+            let mut limits = vec![(f32::MAX, f32::MIN); SIDE * SIDE];
+            let mut nearest_off = vec![f32::MAX; SIDE * SIDE];
+            // (River by river: where two valleys meet, the ground is as low as either makes it.)
+            for of_one in pieces.chunk_by(|a, b| a.0 == b.0) {
+                let near = nearest(of_one.iter().map(|&p| self.piece(p)), corner, SIDE, h, valley);
+                for (k, near) in near.iter().enumerate().filter(|(_, c)| c.is_there()) {
+                    let place = [corner[0] + (k % SIDE) as f64 * h, corner[1] + (k / SIDE) as f64 * h];
+                    let (high, low) = profile(near, place);
+                    limits[k].0 = limits[k].0.min(high);
+                    if near.off() < nearest_off[k] {
+                        nearest_off[k] = near.off();
+                        limits[k].1 = low;
+                    }
                 }
-                let (off, spot) = (near.off(), near);
-                let high = if off < 0.0 {
-                    // (A cell under wide water is its bed.)
-                    let into = (1.0 + off / spot.half).clamp(0.0, 1.0);
-                    spot.level + SHORE - (SHORE + deep(spot.half)) * (1.0 - into * into)
-                } else {
-                    // (Steeper sides where it is steep.)
-                    let rises = mix(0.16, 0.6, spot.rocky);
-                    spot.level + SHORE + rises * (off - 6.0).max(0.0) + 0.006 * (off - 6.0).max(0.0).powi(2)
-                };
-                let low = if off < 0.0 { f32::MIN } else { spot.level + 0.7 * SHORE - 0.02 * (off - 30.0).max(0.0) };
-                // (It lets go of the ground toward the end of its reach.)
-                let hold = 1.0 - smooth(0.6, 1.0, off / CARVED as f32);
-                let to = z[c].min(high).max(low);
-                z[c] += (to - z[c]) * hold;
+            }
+            Some((b, limits))
+        }).collect();
+        for (b, limits) in done {
+            for (k, (high, low)) in limits.into_iter().enumerate() {
+                let c = (b / blocks * SIDE + k / SIDE) * n + b % blocks * SIDE + k % SIDE;
+                if high < f32::MAX && !held(c) {
+                    z[c] = z[c].max(low).min(high);
+                }
             }
         }
     }
+
 
     /// Write the water, close and far, and the falls.
     pub fn write(&self, store: &Store) -> Result<(), Box<dyn std::error::Error>> {
         for (kept, (level, finest)) in KEPT.into_iter().zip([(CLOSE, true), (WIDEST, false)]) {
             // (All that the cells of the tile are near to.)
-            let squares = self.squares(SIDE as f64 * side(kept), reach(level) + 2.0 * STEP);
+            let squares = self.squares(SIDE as f64 * side(kept), |_| reach(level) + 2.0 * STEP);
             let mut all: Vec<_> = squares.map.into_iter().collect();
             all.sort_unstable_by_key(|v| (v.0[1], v.0[0]));
             // (Some at a time: each tile has its own copy of the spots, and those of all tiles at once are three gigabytes.)
@@ -734,17 +885,49 @@ impl Streams {
     }
 }
 
+/// The highest and the lowest that the ground may be at a cell of 41 m near a river.
+fn profile(near: &Cell, place: [f64; 2]) -> (f32, f32) {
+    let (off, half) = (near.off(), near.half);
+    let edge = near.level + shore(half);
+    if off < 0.0 {
+        // (A cell under wide water is its bed.)
+        let into = (1.0 + off / half).clamp(0.0, 1.0);
+        return (edge - (shore(half) + deep(half)) * (1.0 - into * into), f32::MIN);
+    }
+    let calm = 1.0 - near.rocky;
+    // (Two noises over the map, so that both sides differ and the slopes have spurs and bays.)
+    let over = |wide: f64, kind| over_map(place, wide, kind);
+    let uneven = 0.65 * over(220.0, 51) + 0.35 * over(90.0, 52);
+    // It cuts into the outside of its bends, and leaves level ground inside.
+    let inside = near.bend * near.aside.signum();
+    let floor = calm * (5.0 + 2.4 * half) * (0.15 + 1.6 * uneven) * (1.0 + 0.75 * inside).max(0.2);
+    let out = (off - floor).max(0.0);
+    let leans = mix(mix(0.12, 0.60, over(230.0, 53)) * (1.0 - 0.6 * inside), 0.6, near.rocky);
+    let high = edge + 0.012 * off.min(floor) + leans * (out - 3.0).max(0.0) + 0.0011 * out * out;
+    // Land lower than the water rises to it from far, and is no dam.
+    let reach = valley(half) as f32;
+    let low = near.level + 0.7 * shore(half) - 0.015 * (off - 25.0).max(0.0);
+    // (It lets go toward the end of its reach.)
+    let gone = smooth(0.6, 1.0, off / reach);
+    (high + 200.0 * gone * gone, low - 200.0 * gone * gone)
+}
+
+/// A smooth noise over the map, 0 to 1, whose bumps are `wide` m wide.
+fn over_map([x, y]: [f64; 2], wide: f64, kind: u64) -> f32 {
+    let (i, t) = ((y / wide).floor(), (y / wide).fract() as f32);
+    mix(uneven(x / wide, i as i64, kind), uneven(x / wide, i as i64 + 1, kind), t * t * (3.0 - 2.0 * t))
+}
+
 /// See `Streams::squares`.
 pub struct Squares {
     wide: f64,
-    reach: f64,
     map: HashMap<[u32; 2], Vec<Piece>>,
 }
 
 impl Squares {
     /// Those that `Streams::carve` needs, for cells `h` wide.
     pub fn to_carve(streams: &Streams, h: f64) -> Squares {
-        streams.squares(SIDE as f64 * h, CARVED)
+        streams.squares(SIDE as f64 * h, valley)
     }
 }
 
@@ -782,7 +965,9 @@ mod tests {
         // (Its steps are no wider than they should, so no bend is a loop.)
         assert!(line.spots.windows(2).all(|p| (0.3 * STEP..1.6 * STEP).contains(&apart(p[0].at, p[1].at))));
         let [cut, fill] = streams.fit(&valley);
-        assert!(cut[0] < 2.0 && fill[0] < 0.6, "cut {cut:?}, filled {fill:?}");
+        // (It has cut its valley as deep as rivers of its width do there, and is nowhere on a dam.)
+        let asked = line.spots.iter().map(|s| sunk(s.half, s.at)).sum::<f32>() / line.spots.len() as f32;
+        assert!((0.5 * asked..1.4 * asked).contains(&cut[0]) && fill[0] < 0.6, "cut {cut:?} for {asked}, filled {fill:?}");
     }
 
     #[test]

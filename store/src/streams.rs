@@ -17,7 +17,7 @@ use crate::tiles::{SIDE, side};
 pub const FINEST: u32 = 8;
 pub const WIDEST: u32 = 14;
 /// The finest cells go on past the shore as far as this (m).
-pub const BANK: f32 = 8.0;
+pub const BANK: f32 = 22.0;
 /// Falls are kept in tiles of this level.
 pub const FALLS: u32 = 15;
 /// Spots are kept in tiles of the first of these levels, for the cells up to that width in level `CLOSE`. Every few of them in tiles
@@ -55,6 +55,12 @@ pub struct Spot {
     pub foam: f32,
     pub falls: f32,
     pub rocky: f32,
+    /// How much of it is already the lake or the sea that it runs into, from 0 to 1.
+    pub sea: f32,
+    /// How sharply it bends, from -1 (to the right) to 1 (to the left).
+    pub bend: f32,
+    /// How much it parts into threads between banks of gravel, from 0 to 1.
+    pub braid: f32,
 }
 
 /// The same of a cell.
@@ -70,6 +76,9 @@ pub struct Cell {
     pub foam: f32,
     pub falls: f32,
     pub rocky: f32,
+    pub sea: f32,
+    pub bend: f32,
+    pub braid: f32,
     /// How much of the cell is water, from 0 to 1.
     pub share: f32,
 }
@@ -105,7 +114,7 @@ pub fn deep(half: f32) -> f32 {
     0.25 + 0.30 * half.powf(0.55)
 }
 
-const PLANES: usize = 9;
+const PLANES: usize = 12;
 
 fn numbers(spot: &Spot) -> [i32; PLANES] {
     let part = |v: f32| (v * PARTS).round() as i32;
@@ -119,6 +128,9 @@ fn numbers(spot: &Spot) -> [i32; PLANES] {
         part(spot.foam),
         part(spot.falls),
         part(spot.rocky),
+        part(spot.sea),
+        part(spot.bend),
+        part(spot.braid),
     ]
 }
 
@@ -163,16 +175,16 @@ pub fn unpack(bytes: &[u8]) -> Vec<Vec<Spot>> {
                 rows[k][plane] = v + guess(&rows, k, plane);
             }
         }
-        rows.into_iter().map(|[x, y, level, half, time, speed, foam, falls, rocky]| {
+        rows.into_iter().map(|[x, y, level, half, time, speed, foam, falls, rocky, sea, bend, braid]| {
             let part = |v: i32| v as f32 / PARTS;
-            Spot { at: [x, y].map(|v| v as f64 / PLACES), level: level as f32 / LEVELS, half: half as f32 / WIDTHS, time: time as f32 / TIMES, speed: speed as f32 / SPEEDS, foam: part(foam), falls: part(falls), rocky: part(rocky) }
+            Spot { at: [x, y].map(|v| v as f64 / PLACES), level: level as f32 / LEVELS, half: half as f32 / WIDTHS, time: time as f32 / TIMES, speed: speed as f32 / SPEEDS, foam: part(foam), falls: part(falls), rocky: part(rocky), sea: part(sea), bend: part(bend), braid: part(braid) }
         }).collect()
     }).collect()
 }
 
-/// For each of `n` by `n` cells `h` metres wide from a corner of the map, the river whose water is nearest, if it is within `reach`.
+/// For each of `n` by `n` cells `h` metres wide from a corner of the map, the river whose water is nearest, if it is within `reach` of a river half as wide as that is told.
 /// `lines`: pieces of rivers, each from its first spot to its last.
-pub fn nearest<'a>(lines: impl Iterator<Item = &'a [Spot]>, corner: [f64; 2], n: usize, h: f64, reach: f64) -> Vec<Cell> {
+pub fn nearest<'a>(lines: impl Iterator<Item = &'a [Spot]>, corner: [f64; 2], n: usize, h: f64, reach: impl Fn(f32) -> f64) -> Vec<Cell> {
     let mut out = vec![Cell::default(); n * n];
     let wide = n as f64 * h;
     for spots in lines {
@@ -182,7 +194,9 @@ pub fn nearest<'a>(lines: impl Iterator<Item = &'a [Spot]>, corner: [f64; 2], n:
             let b = (a + ((spots[a].half as f64 / (3.0 * STEP)) as usize).clamp(1, 8)).min(spots.len() - 1);
             let from = std::mem::replace(&mut a, b);
             let (p, q) = (spots[from].at, spots[b].at);
-            let out_to = spots[from].half.max(spots[b].half) as f64 + reach;
+            let widest = spots[from].half.max(spots[b].half);
+            let reach = reach(widest);
+            let out_to = widest as f64 + reach;
             if (0..2).any(|k| p[k].max(q[k]) + out_to < corner[k] || p[k].min(q[k]) - out_to > corner[k] + wide) {
                 continue;
             }
@@ -224,6 +238,9 @@ pub fn nearest<'a>(lines: impl Iterator<Item = &'a [Spot]>, corner: [f64; 2], n:
                         foam: mix(u.foam, v.foam, t),
                         falls: mix(u.falls, v.falls, t),
                         rocky: mix(u.rocky, v.rocky, t),
+                        sea: mix(u.sea, v.sea, t),
+                        bend: mix(u.bend, v.bend, t),
+                        braid: mix(u.braid, v.braid, t),
                         share: covers,
                     };
                 }
@@ -233,9 +250,9 @@ pub fn nearest<'a>(lines: impl Iterator<Item = &'a [Spot]>, corner: [f64; 2], n:
     out
 }
 
-/// How far from the water cells of a level go (m).
+/// How far from the water cells of a level go (m): any place within `BANK` has cells all round it.
 pub fn reach(level: u32) -> f64 {
-    (BANK as f64).max(1.5 * side(level))
+    BANK as f64 + 1.7 * side(level)
 }
 
 /// Which of the kept tiles holds the spots for a tile of cells.
@@ -247,7 +264,7 @@ pub fn holds((level, x, y): (u32, usize, usize)) -> (u32, usize, usize) {
 /// The cells of a tile, row by row from the south-west, from the spots of the tile that `holds` them.
 pub fn cells(lines: &[Vec<Spot>], (level, x, y): (u32, usize, usize)) -> Option<Vec<Cell>> {
     let wide = SIDE as f64 * side(level);
-    let out = nearest(lines.iter().map(|l| &l[..]), [x as f64 * wide, y as f64 * wide], SIDE, side(level), reach(level));
+    let out = nearest(lines.iter().map(|l| &l[..]), [x as f64 * wide, y as f64 * wide], SIDE, side(level), |_| reach(level));
     out.iter().any(Cell::is_there).then_some(out)
 }
 
@@ -268,7 +285,7 @@ mod tests {
     fn river() -> Vec<Spot> {
         (0..200).map(|k| {
             let far = k as f64 * STEP;
-            Spot { at: [100.0 + 0.9 * far, 50_000.0 + 0.3 * far + 20.0 * (far / 60.0).sin()], level: 80.0 - 0.02 * far as f32, half: 6.0 + 0.01 * far as f32, time: 90_000.0 + 0.8 * far as f32, speed: 1.25, foam: 0.2, falls: 0.0, rocky: 1.0 }
+            Spot { at: [100.0 + 0.9 * far, 50_000.0 + 0.3 * far + 20.0 * (far / 60.0).sin()], level: 80.0 - 0.02 * far as f32, half: 6.0 + 0.01 * far as f32, time: 90_000.0 + 0.8 * far as f32, speed: 1.25, foam: 0.2, falls: 0.0, rocky: 1.0, sea: 0.0, bend: -0.4, braid: 0.0 }
         }).collect()
     }
 
@@ -280,7 +297,7 @@ mod tests {
         assert_eq!(back[1].len(), 5);
         for (a, b) in lines[0].iter().zip(&back[0]) {
             assert!((0..2).all(|k| (a.at[k] - b.at[k]).abs() < 0.07) && (a.level - b.level).abs() < 0.02 && (a.half - b.half).abs() < 0.07);
-            assert!((a.time - b.time).abs() < 0.07 && a.speed == b.speed && a.rocky == b.rocky && a.falls == b.falls);
+            assert!((a.time - b.time).abs() < 0.07 && a.speed == b.speed && a.rocky == b.rocky && a.falls == b.falls && a.bend == b.bend);
         }
         assert!(bytes.len() < 450, "{} bytes", bytes.len());
         let falls = [Fall { at: [1.5, 20_000.0], level: 12.0, height: 30.0, half: 4.0, flow: 0.5 }; 3];
@@ -314,7 +331,7 @@ mod tests {
             // (To the straight lines between the spots, at sixteen places of each.)
             let between = lines[0].windows(2).flat_map(|s| (0..16).map(move |k| [0, 1].map(|a| s[0].at[a] + (s[1].at[a] - s[0].at[a]) * k as f64 / 16.0)));
             let far = between.map(|s| (s[0] - at[0]).hypot(s[1] - at[1])).fold(f64::MAX, f64::min);
-            assert!((cell.aside.abs() as f64 - far).abs() < 0.15 && cell.off() <= BANK);
+            assert!((cell.aside.abs() as f64 - far).abs() < 0.15 && cell.off() as f64 <= reach(FINEST));
         }
     }
 }
