@@ -9,6 +9,8 @@ pub mod cliffs;
 pub mod coast;
 pub mod continent;
 pub mod courses;
+pub mod finished;
+pub mod streams;
 pub mod craters;
 pub mod crust;
 pub mod dunes;

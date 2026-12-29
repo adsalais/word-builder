@@ -6,12 +6,14 @@ use std::path::Path;
 use std::process::exit;
 use std::time::Instant;
 use world_builder::atlas::{Values, load};
+use world_builder::finished::Finished;
 use world_builder::gpu::Gpu;
 use world_builder::grid;
 use world_builder::local::{LEVELS, Land};
 use world_builder::progress;
 use world_builder::seams::Row;
 use world_builder::sheet;
+use world_builder::streams::{Squares, Streams};
 use world_builder::whole::Whole;
 use world_store::tiles::{
     self, ALL_BARE, ALL_MUD, ATLAS, DRY, Layer, Region, Store, TOP, Wide, to_soil, to_steps,
@@ -37,8 +39,6 @@ const BARE: [f32; 2] = [0.66, 0.9];
 const RIBS: f32 = 2.5;
 /// Depth of ice in metres that hides all rock.
 const HIDDEN: f64 = 6.0;
-/// For each level of rivers: the least flow in m3/s, and points in a cell of the atlas.
-const RIVERS: [(f32, usize); 3] = [(0.0, 4), (1.0, 2), (10.0, 1)];
 
 fn main() {
     world_builder::limit_threads();
@@ -87,7 +87,7 @@ fn bake(world: &str, depth: usize, folder: &Path, most: Option<usize>) -> Result
     let mut whole = Whole::new(&land, &gpu, TOGETHER);
     println!("82 m: {:.1} s", start.elapsed().as_secs_f64());
 
-    progress::part(0.99, "the finest hills");
+    progress::part(0.86, "the finest hills");
     let start = Instant::now();
     let mut steps = Vec::new();
     let level = ATLAS - times.ilog2();
@@ -107,6 +107,7 @@ fn bake(world: &str, depth: usize, folder: &Path, most: Option<usize>) -> Result
     let mut waters = atlas(Layer::Water, &|c| surface(land.water(c)));
     let (side, around) = (part * times, margin * times);
     let mut south: Option<Row> = None;
+    let mut finished = Finished::new(&land, &folder.join("ground.part"), side, times)?;
     // A row of parts is written once the one north of it is joined.
     for north in 0..=rows / part {
         let done = north as f64 / (rows / part) as f64;
@@ -128,22 +129,7 @@ fn bake(world: &str, depth: usize, folder: &Path, most: Option<usize>) -> Result
                 let region =
                     |values| Region::new((from.0 * times, from.1 * times), level, side, values);
                 let (z, soil) = done.chunk(east);
-                let thin = |c: usize| {
-                    let at = |k: usize, from: usize| (k as f64 + 0.5) / times as f64 + from as f64;
-                    let at = (at(c % side, from.0), at(c / side, from.1));
-                    1.0 - land.grid.between(|c| [ice[c] as f64 / HIDDEN], at)[0].min(1.0)
-                };
-                let bare = bare(&z, side, grid::side(level) as f32);
-                let bare = bare.into_iter().enumerate();
-                let bare = bare.map(|(c, v)| {
-                    if v > 0 {
-                        (v as f64 * thin(c)) as i32
-                    } else {
-                        0
-                    }
-                });
-                store.add(bare_region(from, times, side, bare.collect()), &mut bares)?;
-                store.add(region(z.into_iter().map(to_steps).collect()), &mut heights)?;
+                finished.put((east, north - 1), &z)?;
                 store.add(
                     region(soil.into_iter().map(i32::from).collect()),
                     &mut soils,
@@ -157,7 +143,49 @@ fn bake(world: &str, depth: usize, folder: &Path, most: Option<usize>) -> Result
         }
         south = Some(row);
     }
-    progress::part(1.0, "rocks, biomes and rivers are written down");
+    // (Rivers need the room: nothing is carved on the card from here on.)
+    drop((whole, gpu, south));
+    println!("{:.0} m: {:.1} s", grid::side(level), start.elapsed().as_secs_f64());
+    progress::part(0.96, "rivers find their beds");
+    let start = Instant::now();
+    let streams = Streams::new(&land, &finished, &ice);
+    let (count, long) = streams.told();
+    println!("{count} rivers, {long:.0} km, laid in {:.1} s", start.elapsed().as_secs_f64());
+    let [cut, fill] = streams.fit(&finished);
+    println!("cut into the ground: mean {:.2} m, 99% {:.1}, most {:.0}; filled under them: {:.2}, {:.1}, {:.0}", cut[0], cut[1], cut[2], fill[0], fill[1], fill[2]);
+    let start = Instant::now();
+    let squares = Squares::to_carve(&streams, grid::side(level));
+    let chunks = finished.chunks();
+    for (k, &(east, north)) in chunks.iter().enumerate() {
+        progress::at(k as f64 / chunks.len() as f64, "rivers carve their beds");
+        let from = (east * part, north * part);
+        let first = (from.0 * times, from.1 * times);
+        let mut z = finished.get((east, north))?;
+        let icy = |c: usize| {
+            let at = |k: usize, from: usize| (k as f64 + 0.5) / times as f64 + from as f64;
+            land.grid.between(|c| [ice[c] as f64 / HIDDEN], (at(c % side, from.0), at(c / side, from.1)))[0].min(1.0)
+        };
+        let water = land.waters(from, part, times);
+        let held: Vec<bool> = (0..z.len()).map(|c| water[c].is_some_and(|w| w > z[c])).collect();
+        streams.carve(&squares, [first.0, first.1], side, grid::side(level), &mut z, |c| held[c] || icy(c) > 0.0);
+        dam(&mut z, &water, side, |i, j| {
+            let at = |k: isize, from: usize| (k as f64 + 0.5) * grid::side(level) + (from * times) as f64 * grid::side(level);
+            land.water_at(at(j, from.0), at(i, from.1))
+        });
+        let bare = bare(&z, side, grid::side(level) as f32).into_iter().enumerate();
+        let bare = bare.map(|(c, v)| if v > 0 { (v as f64 * (1.0 - icy(c))) as i32 } else { 0 });
+        store.add(bare_region(from, times, side, bare.collect()), &mut bares)?;
+        store.add(Region::new(first, level, side, z.into_iter().map(to_steps).collect()), &mut heights)?;
+    }
+    drop((squares, finished));
+    println!("the ground carved to them: {:.1} s", start.elapsed().as_secs_f64());
+    let start = Instant::now();
+    progress::part(0.99, "water runs in the rivers");
+    streams.write(&store)?;
+    drop(streams);
+    println!("their water: {:.1} s", start.elapsed().as_secs_f64());
+    let start = Instant::now();
+    progress::part(1.0, "rocks and biomes are written down");
     let same = load(Path::new(world), &["fine_ice", "fine_biome", "fine_rock"])?;
     let mud = land.mud();
     let muds = atlas(Layer::Mud, &|c| (mud[c] * ALL_MUD as f32).round() as i32);
@@ -174,14 +202,6 @@ fn bake(world: &str, depth: usize, folder: &Path, most: Option<usize>) -> Result
     for wide in &all {
         store.close(wide)?;
     }
-    for (level, (least, points)) in (ATLAS..).zip(RIVERS) {
-        let side = tiles::SIDE << (level - ATLAS);
-        for (x, y) in (0..cols * rows / side / side).map(|k| (k % (cols / side), k / (cols / side)))
-        {
-            let courses = land.courses((x * side, y * side), side, least, points);
-            store.add_rivers((level, x, y), &courses, points)?;
-        }
-    }
     // All that belongs to a world goes with it.
     for kind in ["png", "txt"] {
         let (from, to) = (Path::new(world).with_extension(kind), folder.join("world"));
@@ -194,8 +214,7 @@ fn bake(world: &str, depth: usize, folder: &Path, most: Option<usize>) -> Result
     store.describe(&sheet::about(Path::new(world), level)?)?;
     store.finish()?;
     println!(
-        "{:.0} m and the store: {:.1} s",
-        grid::side(level),
+        "the rest of the store: {:.1} s",
         start.elapsed().as_secs_f64()
     );
     tell(steps);
@@ -225,6 +244,23 @@ fn bare_region(from: (usize, usize), times: usize, side: usize, mut bare: Vec<i3
     }
     let level = ATLAS - times.ilog2();
     Region::new((from.0 * times, from.1 * times), level, n, bare)
+}
+
+/// Where the store holds no more water, the ground is over that of the cells beside: a hollow there would be dry, with
+/// a wall of water along it. `beyond`: the water of a cell (row, column) outside.
+fn dam(z: &mut [f32], water: &[Option<f32>], n: usize, beyond: impl Fn(isize, isize) -> Option<f32>) {
+    let at = |i: isize, j: isize| {
+        let inside = (0..n as isize).contains(&i) && (0..n as isize).contains(&j);
+        if inside { water[i as usize * n + j as usize] } else { beyond(i, j) }
+    };
+    for c in (0..n * n).filter(|&c| water[c].is_none()) {
+        let (i, j) = ((c / n) as isize, (c % n) as isize);
+        for k in (0..9).filter(|&k| k != 4) {
+            if let Some(level) = at(i + k / 3 - 1, j + k % 3 - 1) {
+                z[c] = z[c].max(level + 0.4);
+            }
+        }
+    }
 }
 
 /// How much of each cell is bare rock, from the slope of `n` by `n` heights, `h` metres apart.
