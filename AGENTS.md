@@ -43,9 +43,10 @@ Diverse and surprising landscapes matter more than physical accuracy.
   `mud.rs` tells how muddy the water is, down the rivers and out into the sea.
   `whole.rs` carves the whole world at 82 m, in chunks that advance together.
   `seams.rs` joins the chunks of the finer cells. `courses.rs` turns the rivers into
-  curves. `sheet.rs` writes what the game must know of a world, and where it starts.
+  curves, `streams.rs` lays them on the finished 41 m ground, carves their beds and tells the game of them, and
+  `finished.rs` keeps that ground on the disk meanwhile. `sheet.rs` writes what the game must know of a world, and where it starts.
 - `store/`: the crate `world-store`, which the game (`../karst-core`) uses too.
-  `tiles.rs` keeps the layers of all levels, `courses.rs` packs the rivers, `about.rs`
+  `tiles.rs` keeps the layers of all levels, `streams.rs` packs the rivers, `about.rs`
   is the sheet and `bits.rs` packs numbers. What changes there changes for both.
 - `worlds/`: atlases and pictures made by the Rust version, not in git.
 - `experiments/`: the Python prototype the Rust was ported from. It is kept but
@@ -266,8 +267,9 @@ number is the most megabytes to take of the card. `local` carves one region, als
 - "Out of Memory" from wgpu may mean the limit of `ulimit -v`, not the card: what is sent
   waits in the memory of the program. A bake to 41 m comes near 5.3 GB of the 6 with chunks
   of 84 km, for 3.3 GB really used.
-- Measured for world 42 on an RTX 3060 Laptop: 124 s at 82 m, 268 s more at 41 m, 3.3 GB of
-  memory. Before the walls it was 112 s and 174 s. More than half of the first part is moving data to the card and back.
+- Measured for world 42 on an RTX 3060 Laptop: 7.5 minutes and 4.2 GB of memory at the most, 125 s of it at 82 m, 270 s more
+  at 41 m, 40 s for the rivers. More than half of the first part is moving data to the card and back.
+  Run a bake whole under `ulimit` before calling it done: in pieces it never showed that the last step had no memory left.
 - Where rivers go (`Land::next`) is the steepest way down, but on flat ground, such as lakes that mud
   has filled, all is as high. Rivers ran in circles there and ended in the middle of a valley: 3634 times in
   world 42. `Land::way_out` gives such cells the lowest way out, then the shortest. 29 small ones are left.
@@ -279,6 +281,9 @@ each layer, key: level, then east and north mixed bit by bit). A tile only holds
 parent does not tell, and needs it to be read: 85 us for all layers with the parents at hand.
 A tile that adds nearly nothing is left out with those under it.
 
+- Rivers are laid once the 41 m ground is finished, as its valleys are then where they stay. That ground does not fit in
+  memory: it waits in `ground.part`, 1.6 GB on the disk, which `bake` removes at the end. `dam` raises dry cells beside water over it.
+- Shores bend by `astray` and `coves` in `local.rs`: they followed the grid of the 328 m cells.
 - `heights`, `soil` and `ice` are means: a cell is the mean of the four under it, so the
   levels cannot disagree. Heights are in steps of 1/16 m, the finest level within 22 cm. Soil
   is told finely where it is thin (`to_soil`).
@@ -303,13 +308,15 @@ A tile that adds nearly nothing is left out with those under it.
 - `about` holds the sheet: seed, size, finest level, start, names and colours of the
   biomes, and the wonders. It is written last, so a world without one was not finished.
   Raise `FORMAT` in `about.rs` when tiles change, and `OLDEST` when older worlds can no
-  longer be read. Format 1 has lower mountains and no `bare`. Before format 3
+  longer be read. Format 1 has lower mountains and no `bare`. Format 4 has carved rivers, and the game draws none in
+  older worlds. Before format 3
   half of the finest shore cells were lower than the water beside them, and there was no `mud`.
 - `Store::area` reads a block of tiles and each parent once: 40% less time than one by one.
-- `rivers` holds curves, not cells: points with place, surface and flow, in tiles of level 15
-  (all rivers), 16 (from 1 m3/s) and 17 (from 10 m3/s).
+- `streams` holds the rivers from 0.2 m3/s on: a point every 4 m with place, level, width, speed and foam, in tiles of
+  level 11, and every sixth in tiles of level 14 for the view from afar. `streams::cells` opens a tile into cells for the game.
+  Cells themselves took 1035 MB, the points take 60.
 
-World 42 down to 41 m takes 414 MB. Before the walls, in MB: heights 219, soil 89, bare rock 12.5, rivers 4.5, rocks 2.0, water
+World 42 down to 41 m takes 473 MB, 59 of them rivers. Before the walls and the carved rivers, in MB: heights 219, soil 89, bare rock 12.5, rivers 4.5, rocks 2.0, water
 0.9, biomes 0.6, ice 0.3, so 329. On the disk it takes up to 64 MB more: fjall keeps its last journal.
 
 ## Natural wonders

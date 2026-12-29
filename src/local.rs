@@ -26,7 +26,9 @@ use std::io;
 use std::ops::Range;
 use std::path::Path;
 use std::time::Instant;
-pub(crate) use world_store::courses::RIVER;
+
+/// Least flow of a river that the atlas owns, in m3/s.
+pub(crate) const RIVER: f32 = 0.05;
 
 /// Cells of each grid in one cell of the atlas, and the rounds of erosion there.
 /// They are the levels 13 to 10 of the game: 82, 41, 20 and 10 m.
@@ -76,6 +78,8 @@ pub struct Land {
     hills: Vec<(f64, Noise)>,
     pub(crate) bends: [Noise; 2],
     shore: Noise,
+    /// How far off shores are, to the east and the north: far, then less.
+    coves: [Noise; 4],
     young: Vec<Young>,
     /// Wonders made of towers.
     standing: Vec<Standing>,
@@ -373,6 +377,7 @@ impl Land {
                 .into(),
             bends: [380, 381].map(|key| Noise::new(seed, key, 420.0)),
             shore: Noise::new(seed, 382, 180.0),
+            coves: [(383, 760.0), (384, 760.0), (385, 240.0), (386, 240.0)].map(|(key, w)| Noise::new(seed, key, w)),
             turns: HashMap::new(),
             young: Vec::new(),
             standing: Vec::new(),
@@ -506,7 +511,7 @@ impl Land {
     }
 
     /// Height between the cells of the atlas, smooth, and close to its values.
-    fn height(&self, x: f64, y: f64) -> f64 {
+    pub(crate) fn height(&self, x: f64, y: f64) -> f64 {
         let grid = &self.grid;
         let read = |i, j| self.z[inside(i, grid.rows) * grid.cols + inside(j, grid.cols)] as f64;
         spline(grid.h, x, y, read)
@@ -616,11 +621,19 @@ pub(crate) fn ease(rock: u8) -> f32 {
 }
 
 impl Land {
+    /// Where to look for the shore that a place gets: on flat ground nothing else bends it, and shores
+    /// ran straight along the cells of the atlas for kilometres, with square corners.
+    fn astray(&self, x: f64, y: f64) -> (f64, f64) {
+        let [u, v] = [0, 1].map(|k| 110.0 * self.coves[k].at(y, x) + 45.0 * self.coves[k + 2].at(y, x));
+        (x + u, y + v)
+    }
+
     /// Whether each cell lies in a lake or the sea, and the surface of the water in or
     /// near it. Shores follow the ground, on an uneven line between the cells.
     fn shores(&self, frame: &Frame) -> Vec<(bool, f32)> {
         frame.each(|c| {
             let (x, y) = frame.place(c);
+            let (x, y) = self.astray(x, y);
             let [part, level] = self.between(x, y, |k| {
                 let wet = self.wet[k] as u8 as f64;
                 [wet, wet * self.top[k] as f64]
@@ -638,6 +651,13 @@ impl Land {
     fn margins(&self, frame: &Frame) -> Vec<Option<(f32, f32)>> {
         frame.each(|c| {
             let (x, y) = frame.place(c);
+            self.margin(x, y)
+        })
+    }
+
+    /// The same at one place.
+    fn margin(&self, x: f64, y: f64) -> Option<(f32, f32)> {
+        let (x, y) = self.astray(x, y);
             let [part] = self.between(x, y, |k| [self.wet[k] as u8 as f64]);
             if part == 0.0 {
                 return None;
@@ -657,7 +677,11 @@ impl Land {
             let wet = four.into_iter().filter(|v| self.wet[v.1]);
             let (_, c) = wet.max_by(|a, b| a.0.total_cmp(&b.0))?;
             Some((part as f32, self.top[c]))
-        })
+    }
+
+    /// The surface that `waters` tells for a cell whose middle is there.
+    pub fn water_at(&self, x: f64, y: f64) -> Option<f32> {
+        self.margin(x, y).filter(|m| m.0 >= UNDER).map(|m| m.1)
     }
 
     /// Keep the water in: no dry ground beyond a shore is lower than the water beside it.

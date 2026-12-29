@@ -13,7 +13,7 @@
 
 use crate::about::About;
 use crate::bits::{Bits, Reader};
-use crate::courses::{self, Course};
+use crate::streams::{self, Fall, Spot};
 use fjall::{Database, Keyspace, KeyspaceCreateOptions, PersistMode};
 use rayon::prelude::*;
 use std::ops::RangeInclusive;
@@ -141,6 +141,7 @@ pub struct Store {
     db: Database,
     layers: Vec<Keyspace>,
     rivers: Keyspace,
+    falls: Keyspace,
     about: Keyspace,
     /// What was written, for each layer and level. The rivers come last.
     pub counts: Mutex<Vec<[Count; TOP as usize + 1]>>,
@@ -373,7 +374,7 @@ fn guess(tile: &[i32], c: usize) -> i32 {
 
 /// A tile of sorts: which ones it has, how far each good guess runs, and what comes
 /// instead.
-fn shrink_sort(tile: &[i32]) -> Vec<u8> {
+pub(crate) fn shrink_sort(tile: &[i32]) -> Vec<u8> {
     let mut sorts = tile.to_vec();
     sorts.sort_unstable();
     sorts.dedup();
@@ -406,7 +407,7 @@ fn shrink_sort(tile: &[i32]) -> Vec<u8> {
     out.end()
 }
 
-fn grow_sort(bytes: &[u8]) -> Tile {
+pub(crate) fn grow_sort(bytes: &[u8]) -> Tile {
     let mut from = Reader::new(bytes);
     let count = from.take(12) as usize + 1;
     let mut sorts = vec![0; count];
@@ -463,7 +464,9 @@ impl Store {
         let layers = Layer::ALL.map(|layer| keyspace(layer.name()));
         Ok(Store {
             layers: layers.into_iter().collect::<fjall::Result<_>>()?,
-            rivers: keyspace("rivers")?,
+            // (Older worlds have curves in "rivers".)
+            rivers: keyspace("streams")?,
+            falls: keyspace("falls")?,
             about: keyspace("about")?,
             counts: Mutex::new(vec![Default::default(); Layer::ALL.len() + 1]),
             db,
@@ -589,24 +592,25 @@ impl Store {
         (count.kept, count.bytes) = (count.kept + 1, count.bytes + bytes);
     }
 
-    /// Write the rivers of a tile, that have `parts` points in each cell of the atlas.
-    pub fn add_rivers(
-        &self,
-        (level, x, y): (u32, usize, usize),
-        courses: &[Course],
-        parts: usize,
-    ) -> fjall::Result<()> {
-        if courses.is_empty() {
-            return Ok(());
-        }
-        let bytes = courses::pack(courses, parts, side(ATLAS));
+    /// Write the pieces of rivers that a tile of one of the levels `streams::KEPT` needs.
+    pub fn add_streams(&self, (level, x, y): (u32, usize, usize), lines: &[Vec<Spot>]) -> fjall::Result<()> {
+        let bytes = streams::pack(lines);
         self.count(Layer::ALL.len(), level, bytes.len());
         self.rivers.insert(key(level, x, y), bytes)
     }
 
-    pub fn rivers(&self, level: u32, x: usize, y: usize) -> fjall::Result<Vec<Course>> {
-        let bytes = self.rivers.get(key(level, x, y))?;
-        Ok(bytes.map_or(Vec::new(), |b| courses::unpack(&b, side(ATLAS))))
+    /// Those of a tile (`streams::holds` tells which): `streams::cells` makes cells of them. Empty: no river comes near.
+    pub fn streams(&self, (level, x, y): (u32, usize, usize)) -> fjall::Result<Vec<Vec<Spot>>> {
+        Ok(self.rivers.get(key(level, x, y))?.map_or(Vec::new(), |bytes| streams::unpack(&bytes)))
+    }
+
+    /// The falls of a tile of level `streams::FALLS`.
+    pub fn add_falls(&self, (x, y): (usize, usize), falls: &[Fall]) -> fjall::Result<()> {
+        self.falls.insert(key(streams::FALLS, x, y), streams::pack_falls(falls))
+    }
+
+    pub fn falls(&self, (x, y): (usize, usize)) -> fjall::Result<Vec<Fall>> {
+        Ok(self.falls.get(key(streams::FALLS, x, y))?.map_or(Vec::new(), |bytes| streams::unpack_falls(&bytes)))
     }
 
     /// Write the sheet that tells what world this is.
@@ -626,7 +630,7 @@ impl Store {
     /// Have all of it on the disk for good, and once only: the journal holds a second copy
     /// of each tile until its keyspace is written out.
     pub fn finish(&self) -> fjall::Result<()> {
-        for keyspace in self.layers.iter().chain([&self.rivers, &self.about]) {
+        for keyspace in self.layers.iter().chain([&self.rivers, &self.falls, &self.about]) {
             keyspace.rotate_memtable_and_wait()?;
         }
         self.db.persist(PersistMode::SyncAll)

@@ -6,7 +6,8 @@ use std::str::FromStr;
 /// To be raised when tiles can no longer be read as before.
 /// 2: mountains have their true height, and `Layer::Bare` tells where they are rock.
 /// 3: shores follow the ground of the finest cells, and `Layer::Mud` tells how clear the water is.
-pub const FORMAT: u32 = 3;
+/// 4: rivers are cells (`streams`) and no longer curves, and the ground is carved to fit them.
+pub const FORMAT: u32 = 4;
 /// The oldest that can still be read: a reader finds which one in `About::format`.
 pub const OLDEST: u32 = 1;
 
