@@ -65,11 +65,11 @@ pub struct Land {
     /// Lakes and sea.
     pub(crate) wet: Vec<bool>,
     /// Where a river goes on, for the cells of flat ground.
-    turns: HashMap<usize, usize>,
-    sea: Vec<bool>,
+    pub(crate) turns: HashMap<usize, usize>,
+    pub(crate) sea: Vec<bool>,
     pub(crate) flow: Vec<f32>,
     soil: Vec<f32>,
-    rock: Vec<u8>,
+    pub(crate) rock: Vec<u8>,
     /// Water that runs off, in metres a year, on cells of `wide`.
     runoff: Vec<f64>,
     wide: Grid,
@@ -392,6 +392,7 @@ impl Land {
             wide,
         };
         land.turns = land.way_out();
+        land.drain();
         land
     }
 
@@ -489,7 +490,7 @@ impl Land {
     }
 
     /// Cell of the atlas around a place in metres.
-    fn cell(&self, x: f64, y: f64) -> usize {
+    pub(crate) fn cell(&self, x: f64, y: f64) -> usize {
         let index = |v: f64, n: usize| ((v / self.grid.h).max(0.0) as usize).min(n - 1);
         index(y, self.grid.rows) * self.grid.cols + index(x, self.grid.cols)
     }
