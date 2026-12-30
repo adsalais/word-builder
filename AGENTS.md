@@ -44,7 +44,7 @@ Diverse and surprising landscapes matter more than physical accuracy.
   `whole.rs` carves the whole world at 82 m, in chunks that advance together.
   `seams.rs` joins the chunks of the finer cells. `courses.rs` turns the rivers into
   curves, `streams.rs` lays them on the finished 41 m ground, carves their beds and tells the game of them, and
-  `finished.rs` keeps that ground on the disk meanwhile. `sheet.rs` writes what the game must know of a world, and where it starts.
+  `finished.rs` keeps that ground on the disk meanwhile. `glaciers.rs` digs the lakes that glaciers end in and lays level ice on the 41 m ground. `sheet.rs` writes what the game must know of a world, and where it starts.
 - `store/`: the crate `world-store`, which the game (`../karst-core`) uses too.
   `tiles.rs` keeps the layers of all levels, `streams.rs` packs the rivers, `about.rs`
   is the sheet and `bits.rs` packs numbers. What changes there changes for both.
@@ -267,7 +267,7 @@ number is the most megabytes to take of the card. `local` carves one region, als
 - "Out of Memory" from wgpu may mean the limit of `ulimit -v`, not the card: what is sent
   waits in the memory of the program. A bake to 41 m comes near 5.3 GB of the 6 with chunks
   of 84 km, for 3.3 GB really used.
-- Measured for world 42 on an RTX 3060 Laptop: 7.5 minutes and 4.2 GB of memory at the most, 125 s of it at 82 m, 270 s more
+- Measured for world 42 on an RTX 3060 Laptop: 9 minutes and 4.9 GB of memory at the most, 130 s of it at 82 m, 280 s more
   at 41 m, 40 s for the rivers. More than half of the first part is moving data to the card and back.
   Run a bake whole under `ulimit` before calling it done: in pieces it never showed that the last step had no memory left.
 - Where rivers go (`Land::next`) is the steepest way down, but on flat ground, such as lakes that mud
@@ -289,7 +289,7 @@ A tile that adds nearly nothing is left out with those under it.
   is told finely where it is thin (`to_soil`).
 - `water` (surface of lakes and sea, `DRY` on land), `biomes` and `rocks` are sorts: a cell is
   what most of the four under it are. Never average them.
-- Heights, soil and water go down to the finest level. Ice, biomes and rocks stop at 328 m, as
+- Heights, soil, water and ice go down to the finest level. Biomes and rocks stop at 328 m, as
   the atlas knows no more, and finer tiles repeat them: the game must fray their borders.
 - `bare` is the share of bare rock in each cell, a mean, from the slope at 41 m. The game cannot
   find it itself: wider cells have gentler slopes, so far mountains lost their rock. The
@@ -316,12 +316,19 @@ A tile that adds nearly nothing is left out with those under it.
 - `streams` holds the rivers from 0.2 m3/s on: a point every 4 m with place, level, width, speed and foam, in tiles of
   level 11, and every sixth in tiles of level 14 for the view from afar. `streams::cells` opens a tile into cells for the game.
   Each also has `bend` (-1 to 1), `braid` (parts into threads) and `sea` (has become the lake it runs into).
-  Cells themselves took 1035 MB, the points take 83.
+  Cells themselves took 1035 MB, the points take 83, and 188 since there are brooks.
 - A river lies under all the land beside it (`levels`), never on a dam: that is what looked wrong most. `sunk` says how deep it has cut into the plains, by its width and
   the country, and `carve` cuts that valley: a level floor, bluffs, steep outside the bends and gentle inside. Side rivers cut down to meet it.
+- The atlas knows no river under 0.05 m3/s. `Ways` in `streams.rs` finds the brooks above them: water from all land, down to the known rivers. A brook begins
+  where enough land drains to it (`DRAINS`), less among mountains than among hills, and none in plains. It is drawn with more water than it has (`drawn`):
+  the user asked for that. `valley_way` lays it on the 41 m ground, as cells of 328 m miss narrow valleys, and it begins below any ridge it would cut (`THROUGH`).
+- Every glacier gives rise to a river (`SNOUT`). On ground that is level enough it ends in a lake, which lies lower than all land round it (`glaciers::thaw`), and the
+  river leaves that. World 42 has 305 ends of glaciers and 115 such lakes. They are only in the store, not in the atlas nor in its picture.
+- Ice is kept at 41 m, as a level surface less the ground (`glaciers::Sheet`): laid as deep all over, it looked like snow on rocks. It thins towards its rim (`RISES`), or
+  a blue wall stood all round, but never below `STAYS`, or thin glaciers vanish.
 - A dip one cell wide in the bed of a large river is no lake (`Land::drain`): they cut it into pieces that ended in ponds.
 
-World 42 down to 41 m takes 497 MB, 83 of them rivers. Before the walls and the carved rivers, in MB: heights 219, soil 89, bare rock 12.5, rivers 4.5, rocks 2.0, water
+World 42 down to 41 m takes 614 MB, 188 of them rivers. Before the walls and the carved rivers, in MB: heights 219, soil 89, bare rock 12.5, rivers 4.5, rocks 2.0, water
 0.9, biomes 0.6, ice 0.3, so 329. On the disk it takes up to 64 MB more: fjall keeps its last journal.
 
 ## Natural wonders

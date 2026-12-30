@@ -53,6 +53,8 @@ pub const SALT_LAKE: u8 = 35;
 pub const KELP_FOREST: u8 = 36;
 pub const PINK_LAKE: u8 = 37;
 pub const FLOODED_GRASSLAND: u8 = 38;
+/// Before a glacier: milky with the rock that the ice has ground (`glaciers::thaw`). Only in the store.
+pub const MELTWATER_LAKE: u8 = 39;
 
 /// Biomes that are open water on land.
 pub const LAKES: [u8; 3] = [LAKE, SALT_LAKE, PINK_LAKE];
@@ -61,7 +63,7 @@ pub const LAKES: [u8; 3] = [LAKE, SALT_LAKE, PINK_LAKE];
 pub const AT_SEA: [u8; 4] = [OCEAN, SEA_ICE, CORAL_REEF, KELP_FOREST];
 
 /// Append only. The index is stored in the atlas.
-pub const BIOMES: [Biome; 39] = [
+pub const BIOMES: [Biome; 40] = [
     biome("ocean", [19, 59, 86]),
     biome("lake", [59, 164, 203]),
     biome("ice", [238, 246, 250]),
@@ -101,6 +103,7 @@ pub const BIOMES: [Biome; 39] = [
     biome("kelp forest", [118, 122, 44]),
     biome("pink lake", [236, 128, 170]),
     biome("flooded grassland", [150, 206, 140]),
+    biome("meltwater lake", [96, 176, 178]),
 ];
 
 /// One cell as the plants see it.

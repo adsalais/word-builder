@@ -5,8 +5,10 @@
 use std::path::Path;
 use std::process::exit;
 use std::time::Instant;
+use world_builder::biomes::MELTWATER_LAKE;
 use world_builder::atlas::{Values, load};
 use world_builder::finished::Finished;
+use world_builder::glaciers::Sheet;
 use world_builder::gpu::Gpu;
 use world_builder::grid;
 use world_builder::local::{LEVELS, Land};
@@ -63,6 +65,7 @@ type Failure = Box<dyn std::error::Error>;
 
 fn bake(world: &str, depth: usize, folder: &Path, most: Option<usize>) -> Result<(), Failure> {
     let land = Land::open(Path::new(world))?;
+    println!("{} km2 of lakes before glaciers", land.thawed_area());
     let mut gpu = Gpu::new().ok_or("no graphics card")?;
     gpu.most = most.map(|megabytes| megabytes << 20);
     let times = LEVELS[depth - 1].0;
@@ -106,6 +109,8 @@ fn bake(world: &str, depth: usize, folder: &Path, most: Option<usize>) -> Result
     };
     let mut waters = atlas(Layer::Water, &|c| surface(land.water(c)));
     let (side, around) = (part * times, margin * times);
+    let mut ices = atlas(Layer::Ice, &|c| to_steps(ice[c]));
+    let sheet = Sheet::new(&land, &ice);
     let mut south: Option<Row> = None;
     let mut finished = Finished::new(&land, &folder.join("ground.part"), side, times)?;
     // A row of parts is written once the one north of it is joined.
@@ -172,9 +177,11 @@ fn bake(world: &str, depth: usize, folder: &Path, most: Option<usize>) -> Result
             let at = |k: isize, from: usize| (k as f64 + 0.5) * grid::side(level) + (from * times) as f64 * grid::side(level);
             land.water_at(at(j, from.0), at(i, from.1))
         });
+        let ice = sheet.depths(from, side, times, &z);
         let bare = bare(&z, side, grid::side(level) as f32).into_iter().enumerate();
-        let bare = bare.map(|(c, v)| if v > 0 { (v as f64 * (1.0 - icy(c))) as i32 } else { 0 });
+        let bare = bare.map(|(c, v)| if v > 0 { (v as f64 * (1.0 - ice[c] as f64 / HIDDEN).max(0.0)) as i32 } else { 0 });
         store.add(bare_region(from, times, side, bare.collect()), &mut bares)?;
+        store.add(Region::new(first, level, side, ice.into_iter().map(to_steps).collect()), &mut ices)?;
         store.add(Region::new(first, level, side, z.into_iter().map(to_steps).collect()), &mut heights)?;
     }
     drop((squares, finished));
@@ -186,16 +193,16 @@ fn bake(world: &str, depth: usize, folder: &Path, most: Option<usize>) -> Result
     println!("their water: {:.1} s", start.elapsed().as_secs_f64());
     let start = Instant::now();
     progress::part(1.0, "rocks and biomes are written down");
-    let same = load(Path::new(world), &["fine_ice", "fine_biome", "fine_rock"])?;
+    let same = load(Path::new(world), &["fine_biome", "fine_rock"])?;
     let mud = land.mud();
     let muds = atlas(Layer::Mud, &|c| (mud[c] * ALL_MUD as f32).round() as i32);
-    let mut all = vec![heights, soils, waters, bares, muds];
-    let kinds = [Layer::Ice, Layer::Biome, Layer::Rock];
+    let mut all = vec![heights, soils, waters, bares, muds, ices];
+    let kinds = [Layer::Biome, Layer::Rock];
     all.extend(kinds.into_iter().zip(same).map(|(layer, from)| {
         let values = match from.values {
-            Values::F32(v) => v.into_iter().map(to_steps).collect(),
+            Values::U8(v) if matches!(layer, Layer::Biome) => v.into_iter().enumerate().map(|(c, kind)| if land.thaws(c) { MELTWATER_LAKE } else { kind } as i32).collect(),
             Values::U8(v) => v.into_iter().map(i32::from).collect(),
-            _ => unreachable!("these layers hold depths and numbers of kinds"),
+            _ => unreachable!("these layers hold numbers of kinds"),
         };
         Wide::new(layer, cols, values)
     }));
