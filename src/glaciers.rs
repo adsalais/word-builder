@@ -125,7 +125,11 @@ impl Sheet {
                     let n = a as usize * grid.cols + b as usize;
                     if edge[n] {
                         let far = (((a - i).pow(2) + (b - j).pow(2)) as f32).sqrt() * grid.h as f32;
-                        most = most.min(ground(n) + RISES * far.sqrt());
+                        // (Less and less of a limit toward the end of that: cut off there, it left steps along squares of 6 km.)
+                        let left = 1.0 - (far / (RIM as f32 * grid.h as f32)).powi(2);
+                        if left > 0.0 {
+                            most = most.min(ground(n) + RISES * far.sqrt() / left);
+                        }
                     }
                 }
             }
@@ -137,6 +141,8 @@ impl Sheet {
             }
             grid.sides(c).filter(|&(_, n)| there[n]).map(|(k, n)| top[n] + CLINGS * grid.reach(k) as f32).fold(top[c], f32::min)
         }));
+        // (Round again where one limit gave way to another.)
+        let top = even(even(top));
         // Past its edge: against a slope it goes on level into it, down a valley it ends on the ground, in a lake or the sea it breaks off.
         let beside = |c: usize| {
             let (sum, count) = grid.sides(c).filter(|&(_, n)| there[n]).fold((0.0, 0.0), |(s, k), (_, n)| (s + top[n], k + 1.0));
@@ -152,6 +158,17 @@ impl Sheet {
         Sheet { grid, top: past, there, cliff, ragged: [Noise::new(42, 61, 260.0), Noise::new(42, 62, 90.0)] }
     }
 
+    /// How high the surface stands at a place, in cells of the atlas. (Straight from cell to cell, it had creases along them.)
+    fn level(&self, place: (f64, f64)) -> f32 {
+        let of = |v: f64, n: usize| {
+            let v = v.clamp(1.0, n as f64 - 1.001);
+            let f = (v - v.floor()) as f32;
+            (v as usize, [0.5 * (1.0 - f) * (1.0 - f), 0.5 + f * (1.0 - f), 0.5 * f * f])
+        };
+        let ((j, across), (i, up)) = (of(place.0, self.grid.cols - 1), of(place.1, self.grid.rows - 1));
+        (0..9).map(|k| across[k % 3] * up[k / 3] * self.top[(i + k / 3 - 1) * self.grid.cols + j + k % 3 - 1]).sum()
+    }
+
     /// How deep the ice lies (m) on `n` by `n` cells, `times` to one of the atlas, from the cell `from` of that on. `z`: their ground.
     pub fn depths(&self, from: (usize, usize), n: usize, times: usize, z: &[f32]) -> Vec<f32> {
         let at = |k: usize, from: usize| (k as f64 + 0.5) / times as f64 + from as f64;
@@ -161,13 +178,14 @@ impl Sheet {
             if !self.there[own] && self.grid.sides(own).all(|(_, k)| !self.there[k]) {
                 return 0.0;
             }
-            let [top, there, cliff] = self.grid.between(|k| [self.top[k] as f64, self.there[k] as u8 as f64, self.cliff[k] as u8 as f64], place);
+            let [there, cliff] = self.grid.between(|k| [self.there[k] as u8 as f64, self.cliff[k] as u8 as f64], place);
+            let top = self.level(place);
             let (x, y) = (place.0 * self.grid.h, place.1 * self.grid.h);
             let ragged = 0.22 * self.ragged[0].at(x, y) + 0.12 * self.ragged[1].at(x, y);
             if there <= 0.0 || cliff > 0.02 && there + ragged < 0.5 {
                 return 0.0;
             }
-            let deep = top as f32 - z[c];
+            let deep = top - z[c];
             if deep < LEAST { 0.0 } else { deep }
         })
     }
