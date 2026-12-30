@@ -99,6 +99,11 @@ enum End {
     Lost,
 }
 
+/// From which slope on it runs down a wall.
+const WALL: f32 = 0.5;
+/// How much wider half of it may get for each metre.
+const WIDENS: f32 = 0.7;
+
 /// A river from its source, a lake or a glacier down to where it ends, as cells of the atlas.
 struct Course {
     cells: Vec<usize>,
@@ -856,6 +861,28 @@ impl<G: Ground> Tracer<'_, G> {
         out
     }
 
+    /// The small lake at the foot of a fall `high` m high, that it has dug there: level, and as wide as suits the fall. Where the river goes on behind it.
+    fn plunge(&self, foot: usize, high: f32, flow: &[f32], base: &[f32], level: &mut [f32], lake: &mut [f32]) -> usize {
+        let last = base.len() - 1;
+        let half = section(flow[foot]);
+        let wide = (1.5 * half + 1.1 * high.powf(0.55)).min(34.0).min(9.0 * half);
+        // (Not so long that it would lie in a pit of its own.)
+        let deepest = 1.0 + 0.05 * high.min(100.0);
+        let end = (foot + 1..=last).take((2.0 * wide / STEP as f32) as usize + 1).take_while(|&n| base[foot] - base[n] < deepest).last().unwrap_or(foot);
+        if end < foot + 2 {
+            return foot;
+        }
+        let stands = base[end].min(level[foot]);
+        let long = (end - foot) as f32;
+        for n in foot..=end {
+            let t = (n - foot) as f32 / long;
+            level[n] = level[n].min(stands).max(base[end]);
+            // (Round, and widest a little beyond the foot.)
+            lake[n] = wide.min(0.8 * long * STEP as f32) * (1.0 - (2.0 * t.powf(0.8) - 1.0).powi(2)).max(0.0).sqrt();
+        }
+        end
+    }
+
     /// Its water: pools, falls and cascades where it is steep, how wide, how fast and how white it is.
     fn run(&self, at: &[[f64; 2]], flow: &[f32], base: &[f32], (from_lake, mouth): (bool, Option<usize>), of: i64) -> Line {
         let count = at.len();
@@ -870,6 +897,7 @@ impl<G: Ground> Tracer<'_, G> {
         let mut foam = vec![0.0f32; count];
         let mut steep = vec![0.0f32; count];
         let mut pool = vec![0.0f32; count];
+        let mut lake = vec![0.0f32; count];
         let mut found = Vec::new();
         let kinds: Vec<[f32; 2]> = at.iter().map(|p| steps_and_blocks(self.land.rock[self.land.cell(p[0], p[1])])).collect();
         let bends = Self::bends(at, flow);
@@ -882,6 +910,36 @@ impl<G: Ground> Tracer<'_, G> {
                 k += 1;
                 continue;
             }
+            // Down a wall it falls and slides all the way: now sheer, now over a face that leans, and no two stretches alike. (Cut into level steps, it was a staircase.)
+            let down = |n: usize| (base[n] - base[(n + 5).min(last)]) / (5.0 * step);
+            if down(k) > WALL {
+                let foot = (k + 1..last).find(|&n| down(n) < 0.6 * WALL).unwrap_or(last);
+                let top = level[k].min(base[k]);
+                let whole = top - base[foot];
+                let mut a = k;
+                while a < foot {
+                    let lot = |kind| lot(at[a][0] as i64, at[a][1] as i64, kind);
+                    let b = (a + 2 + (15.0 * lot(4) * lot(5)) as usize).min(foot);
+                    let (from, to) = (if a == k { top } else { base[a] }, base[b]);
+                    // (Sheer at first, for so much of it, then aslant.)
+                    let sheer = ((b - a) as f32 * mix(0.15, 0.5, lot(6))).ceil();
+                    let share = mix(0.35, 0.8, lot(7)).max(sheer / (b - a) as f32);
+                    for n in a + 1..=b {
+                        let t = (n - a) as f32;
+                        let past = ((t - sheer) / ((b - a) as f32 - sheer).max(1.0)).clamp(0.0, 1.0);
+                        level[n] = (from - (from - to) * if t <= sheer { share * t / sheer } else { share + (1.0 - share) * past }).min(level[n]);
+                        falls[n] = if t <= sheer { 1.0 } else { 0.85 };
+                        steep[n] = 1.0;
+                        foam[n] = smooth(0.0, 5.0, (n - k) as f32);
+                    }
+                    a = b;
+                }
+                if whole > 2.0 {
+                    found.push((foot, whole));
+                }
+                k = self.plunge(foot, whole, flow, base, &mut level, &mut lake);
+                continue;
+            }
             // A step: down by `high`, then on nearly level until the ground is as low.
             let long = mix(12.0, 60.0, luck(4) * luck(5)) * (1.0 + 0.12 * flow[k].sqrt());
             let high = (lean * long).clamp(0.4, 160.0);
@@ -891,7 +949,9 @@ impl<G: Ground> Tracer<'_, G> {
             let sheer = luck(6) < 0.15 + 0.6 * stepped || high > 40.0;
             let run = if sheer { 0.05 * high } else { high * mix(0.5, 1.5, luck(7)) };
             let run = ((run / step).round() as usize).clamp(1, (room / 2).max(1));
-            let under = low + (0.008 * room as f32 * step).min(0.15 * (top - low));
+            // (The steeper all of it is, the more of that goes on down behind the step.)
+            let slides = 0.7 * smooth(0.10, 0.45, lean) * mix(0.5, 1.0, luck(9));
+            let under = low + (0.008 * room as f32 * step).min(0.15 * (top - low)).max(slides * (top - low));
             let drop = top - under;
             if drop < 0.15 || room < 2 {
                 k = next;
@@ -916,7 +976,7 @@ impl<G: Ground> Tracer<'_, G> {
                 // (Told from the tile's corner once it is written.)
                 found.push((foot, drop));
             }
-            k = next;
+            k = if sheer && drop > 4.0 { self.plunge(foot, drop, flow, base, &mut level, &mut lake).max(next) } else { next };
         }
         let ways: Vec<(f32, f32)> = (0..count).map(|k| (slope(k), k as f32 * step)).collect();
         let braids = self.braids(at, flow, &ways, of);
@@ -946,7 +1006,8 @@ impl<G: Ground> Tracer<'_, G> {
                 at: at[k],
                 level: level[k],
                 half: (half * bumps * begins * opens * spread * (1.0 + 0.45 * pool[k])).max(0.25),
-                rocky: (smooth(0.007, 0.05, lean) * (0.35 + 0.65 * blocks) * (1.0 - 0.7 * braid)).max(pool[k]).max(steep[k]).min(1.0),
+                rocky: (smooth(0.007, 0.05, lean) * (0.35 + 0.65 * blocks) * (1.0 - 0.7 * braid))
+                    .max(pool[k]).max(steep[k]).min(1.0) * (1.0 - 0.65 * smooth(0.0, 6.0, lake[k])),
                 falls: falls[k],
                 sea: smooth(-9.0 * half, 2.5 * half, past),
                 bend: bends[k],
@@ -954,7 +1015,16 @@ impl<G: Ground> Tracer<'_, G> {
                 ..Spot::default()
             }
         }).collect();
+        for (spot, wide) in spots.iter_mut().zip(&lake) {
+            spot.half = spot.half.max(*wide);
+        }
         // (No spot is much wider than the next.)
+        for k in 1..count {
+            spots[k].half = spots[k].half.min(spots[k - 1].half + WIDENS * step);
+        }
+        for k in (0..last).rev() {
+            spots[k].half = spots[k].half.min(spots[k + 1].half + WIDENS * step);
+        }
         for _ in 0..3 {
             for k in 1..last {
                 spots[k].half = 0.25 * spots[k - 1].half + 0.5 * spots[k].half + 0.25 * spots[k + 1].half;
@@ -973,7 +1043,7 @@ impl<G: Ground> Tracer<'_, G> {
             let long = 14.0 + 7.0 * section(flow[k]) as f64;
             smooth(0.004, 0.045, lean) * (0.25 + 0.75 * smooth(0.3, 0.6, uneven(far as f64 / long, of, 3) + 0.5 * smooth(0.03, 0.09, lean))) * (1.0 - 0.7 * braids[k])
         }).collect();
-        timed(&mut spots, &falls, &foam, &rapid);
+        timed(&mut spots, &falls, &foam, &rapid, &lake);
         let falls = found.into_iter().map(|(k, height)| {
             let at = spots[k].at;
             Fall { at: at.map(|v| v as f32), level: spots[k].level, height, half: spots[k].half, flow: flow[k] }
@@ -983,7 +1053,7 @@ impl<G: Ground> Tracer<'_, G> {
 }
 
 /// How fast the water goes, how white it is, and how long it takes.
-fn timed(spots: &mut [Spot], falls: &[f32], white: &[f32], rapid: &[f32]) {
+fn timed(spots: &mut [Spot], falls: &[f32], white: &[f32], rapid: &[f32], lake: &[f32]) {
     let (mut speed, mut foam) = (0.0f32, 0.0f32);
     let last = spots.len() - 1;
     for k in 0..spots.len() {
@@ -997,8 +1067,10 @@ fn timed(spots: &mut [Spot], falls: &[f32], white: &[f32], rapid: &[f32]) {
             foam = foam.max(white[k]);
         } else {
             let own_speed = ((0.6 * deep(own.half)).powf(0.667) * lean.sqrt() / 0.05).clamp(0.25, 4.5);
-            speed += (own_speed - speed) * if k == 0 { 1.0 } else { (long / (3.0 + 2.0 * own.half)).min(1.0) };
-            foam = (foam * (-long / speed / 3.5).exp()).max(0.8 * rapid[k]).max(0.85 * smooth(0.02, 0.09, lean));
+            // (A pool takes all of it in some metres.)
+            let still = lake[k] > 0.0;
+            speed += (own_speed - speed) * if k == 0 { 1.0 } else { (long / if still { 9.0 } else { 3.0 + 2.0 * own.half }).min(1.0) };
+            foam = (foam * if still { (-long / (0.35 * own.half + 3.0)).exp() } else { (-long / speed / 3.5).exp() }).max(0.8 * rapid[k]).max(0.85 * smooth(0.02, 0.09, lean));
         }
         let long = long.hypot(before.level - own.level);
         spots[k].speed = speed;

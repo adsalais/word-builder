@@ -322,6 +322,9 @@ A tile that adds nearly nothing is left out with those under it.
 - The atlas knows no river under 0.05 m3/s. `Ways` in `streams.rs` finds the brooks above them: water from all land, down to the known rivers. A brook begins
   where enough land drains to it (`DRAINS`), less among mountains than among hills, and none in plains. It is drawn with more water than it has (`drawn`):
   the user asked for that. `valley_way` lays it on the 41 m ground, as cells of 328 m miss narrow valleys, and it begins below any ridge it would cut (`THROUGH`).
+- Down a wall (`WALL` in `streams.rs`) water falls and slides all the way, in stretches no two of which are alike: cut into level steps it was a staircase. A fall ends in
+  a small level lake that it has dug (`plunge`). A river may not widen faster than `WIDENS`, and `nearest` of the store fills each line from its middle: a river that grew from 18 to
+  30 m within three points gave all its cells to the widest one, and the water ran in rings there.
 - Every glacier gives rise to a river (`SNOUT`). On ground that is level enough it ends in a lake, which lies lower than all land round it (`glaciers::thaw`), and the
   river leaves that. World 42 has 305 ends of glaciers and 115 such lakes. They are only in the store, not in the atlas nor in its picture.
 - Ice is kept at 41 m, as a level surface less the ground (`glaciers::Sheet`): laid as deep all over, it looked like snow on rocks. It thins towards its rim (`RISES`), or

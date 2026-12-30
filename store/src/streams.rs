@@ -187,7 +187,12 @@ pub fn unpack(bytes: &[u8]) -> Vec<Vec<Spot>> {
 pub fn nearest<'a>(lines: impl Iterator<Item = &'a [Spot]>, corner: [f64; 2], n: usize, h: f64, reach: impl Fn(f32) -> f64) -> Vec<Cell> {
     let mut out = vec![Cell::default(); n * n];
     let wide = n as f64 * h;
+    // (Of one river a cell takes the nearest place of its middle, and only between two rivers the nearest shore: by the shore alone, a place where it
+    // widens quickly had all cells round it, and its water went in rings.)
+    let mut mine: Vec<Cell> = Vec::new();
     for spots in lines {
+        mine.clear();
+        mine.resize(n * n, Cell::default());
         let mut a = 0;
         while a + 1 < spots.len() {
             // (A wide river needs no cell looked at once for every 4 m of it.)
@@ -222,8 +227,8 @@ pub fn nearest<'a>(lines: impl Iterator<Item = &'a [Spot]>, corner: [f64; 2], n:
                     let (u, v) = (&spots[k], &spots[k + 1]);
                     let half = mix(u.half, v.half, t);
                     let apart = far as f32 - half;
-                    let cell = &mut out[i * n + j];
-                    if apart > reach as f32 || cell.is_there() && cell.off() <= apart {
+                    let cell = &mut mine[i * n + j];
+                    if apart > reach as f32 || cell.is_there() && cell.aside.abs() <= far as f32 {
                         continue;
                     }
                     let left = along[0] * off[1] - along[1] * off[0] >= 0.0;
@@ -244,6 +249,11 @@ pub fn nearest<'a>(lines: impl Iterator<Item = &'a [Spot]>, corner: [f64; 2], n:
                         share: covers,
                     };
                 }
+            }
+        }
+        for (cell, new) in out.iter_mut().zip(&mine).filter(|(_, new)| new.is_there()) {
+            if !cell.is_there() || new.off() < cell.off() {
+                *cell = *new;
             }
         }
     }
