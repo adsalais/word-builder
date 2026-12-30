@@ -11,16 +11,28 @@
 
 use crate::courses::Curve;
 use crate::grid::ramp;
-use crate::local::Land;
+use crate::local::{Land, RIVER};
 use crate::rock;
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
 use std::f32::consts::PI;
 use world_store::streams::{CLOSE, Cell, FALLS, FAR, Fall, KEPT, STEP, Spot, WIDEST, deep, nearest, reach};
 use world_store::tiles::{SIDE, Store, side};
 
-/// Least flow of a river that has water of its own in the game (m3/s): under it a brook is under 5 m wide.
+/// Least flow of a river that has water of its own in the game wherever it runs (m3/s): under it a brook is under 5 m wide.
 pub const LEAST: f32 = 0.2;
+/// In hills and mountains a brook begins where so much land drains to a place (km2), in the least hills and in high mountains: each valley that water
+/// has cut has one. That much water it has at the least (m3/s), or the land is too dry.
+const DRAINS: [f32; 2] = [11.0, 1.9];
+const TRICKLE: f32 = 0.004;
+/// How much ice melts, for each km2 of a glacier (m3/s), and how much ice gives rise to a river where it ends (km2).
+const MELTS: f32 = 0.05;
+pub(crate) const SNOUT: f32 = 2.5;
+/// How deep a brook may cut into the land it crosses (m).
+const THROUGH: f32 = 28.0;
+/// How far the land rises and falls within some 1.3 km there (m).
+const RELIEF: [f32; 2] = [50.0, 260.0];
 /// How far a line may leave the curve that the erosion went by (m), and the steps in which it looks.
 const ASIDE: usize = 14;
 const LOOK: f64 = 8.0;
@@ -34,6 +46,11 @@ pub trait Ground: Sync {
     fn at(&self, x: f64, y: f64) -> f32;
     /// How high the lake or the sea stands there, if it covers the ground.
     fn lake(&self, x: f64, y: f64) -> Option<f32>;
+}
+
+/// The flow that a river is drawn with, for the one it has (m3/s). Brooks are drawn larger than they are, or none would see them in their valleys.
+fn drawn(flow: f32) -> f32 {
+    flow + 1.2 * flow.sqrt() * (-flow / 4.0).exp()
 }
 
 /// Half the width of a river (m) by its flow (m3/s). Natural rivers are about
@@ -131,17 +148,169 @@ fn apart(a: [f64; 2], b: [f64; 2]) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
-/// The rivers of the atlas, the ones that others end in before those. `ice` is its depth on each cell.
-fn courses(land: &Land, ice: &[f32]) -> Vec<Vec<Course>> {
+/// Where the water of each cell of the atlas goes, and which cells have a river that is drawn. The atlas only knows those from `RIVER` on: the
+/// ways of the brooks above them come from its ground.
+pub(crate) struct Ways {
+    pub(crate) next: Vec<u32>,
+    /// Flow it is drawn with (m3/s).
+    flow: Vec<f32>,
+    river: Vec<bool>,
+    /// How much ice drains to each cell (km2).
+    pub(crate) melts: Vec<f32>,
+}
+
+pub(crate) const NOWHERE: u32 = u32::MAX;
+
+impl Ways {
+    pub(crate) fn new(land: &Land, ice: &[f32]) -> Ways {
+        let cells = land.wet.len();
+        let grid = &land.grid;
+        let known = |c: usize| !land.thawed[c] && (land.wet[c] || land.flow[c] >= RIVER);
+        // From the rivers and lakes up over all land, the lowest first: so each cell has a way down, over the lowest pass where it lies in a hollow.
+        let up = |v: f32| (v * 64.0).round() as i32;
+        let mut full = vec![i32::MAX; cells];
+        let mut next = vec![NOWHERE; cells];
+        let mut order: Vec<u32> = Vec::new();
+        let mut open = BinaryHeap::new();
+        for c in (0..cells).filter(|&c| known(c)) {
+            full[c] = up(land.top[c]);
+            open.push(Reverse((full[c], c as u32)));
+            if !land.wet[c] {
+                next[c] = land.next(c).map_or(NOWHERE, |n| n as u32);
+            }
+        }
+        while let Some(Reverse((high, c))) = open.pop() {
+            if !known(c as usize) {
+                order.push(c);
+            }
+            for (_, n) in grid.sides(c as usize) {
+                if full[n] == i32::MAX {
+                    (full[n], next[n]) = (high.max(up(land.top[n])), c);
+                    open.push(Reverse((full[n], n as u32)));
+                }
+            }
+        }
+        // Where it is steeper another way, that way.
+        let steeper: Vec<u32> = order.par_iter().map(|&c| {
+            let c = c as usize;
+            let down = |(k, n): (usize, usize)| ((full[c] - full[n]) as f64 / grid.reach(k), n as u32);
+            grid.sides(c).map(down).filter(|v| v.0 > 0.0).max_by(|a, b| a.0.total_cmp(&b.0)).map_or(next[c], |v| v.1)
+        }).collect();
+        order.iter().zip(steeper).for_each(|(&c, n)| next[c as usize] = n);
+        // How much land drains to each (km2), and how much water that gives.
+        let rain = land.rain(1);
+        let own = (grid.h * grid.h / 1e6) as f32;
+        let mut drains = vec![own; cells];
+        let mut flow: Vec<f32> = (0..cells).map(|c| if known(c) { land.flow[c] } else { rain[c] + if ice[c] > 0.0 { MELTS * own } else { 0.0 } }).collect();
+
+        order.sort_unstable_by_key(|&c| Reverse(full[c as usize]));
+        let level = |order: &[u32]| -> Vec<u32> {
+            // (Cells of one height, as in hollows that are full, in the order that the water takes.)
+            let mut into: HashMap<u32, u32> = order.iter().map(|&c| (c, 0)).collect();
+            for &c in order {
+                if let Some(count) = into.get_mut(&next[c as usize]) {
+                    *count += 1;
+                }
+            }
+            let mut out: Vec<u32> = order.iter().copied().filter(|c| into[c] == 0).collect();
+            let mut k = 0;
+            while k < out.len() {
+                if let Some(count) = into.get_mut(&next[out[k] as usize]) {
+                    *count -= 1;
+                    if *count == 0 {
+                        out.push(next[out[k] as usize]);
+                    }
+                }
+                k += 1;
+            }
+            out
+        };
+        for same in order.chunk_by(|a, b| full[*a as usize] == full[*b as usize]) {
+            let sorted = if same.len() > 1 { level(same) } else { same.to_vec() };
+            for c in sorted.into_iter().map(|c| c as usize) {
+                let n = next[c] as usize;
+                if !known(n) {
+                    drains[n] += drains[c];
+                    flow[n] += flow[c];
+                }
+            }
+        }
+        // And how much ice, down the known rivers too: most glaciers have one under them.
+        let mut melts: Vec<f32> = ice.iter().map(|&v| if v > 0.0 { own } else { 0.0 }).collect();
+        let mut into = vec![0u8; cells];
+        next.iter().filter(|&&n| n != NOWHERE).for_each(|&n| into[n as usize] += 1);
+        let mut free: Vec<u32> = (0..cells as u32).filter(|&c| into[c as usize] == 0).collect();
+        while let Some(c) = free.pop() {
+            let n = next[c as usize];
+            if n != NOWHERE {
+                melts[n as usize] += melts[c as usize];
+                into[n as usize] -= 1;
+                if into[n as usize] == 0 {
+                    free.push(n);
+                }
+            }
+        }
+        flow.iter_mut().zip(&melts).for_each(|(v, m)| *v = v.max(MELTS * m));
+        // (Over some 1.3 km: a brook belongs to the slopes round it, not to the floor it runs on.)
+        let (low, high) = (spread_out(land, f32::min), spread_out(land, f32::max));
+        let hills = |c: usize| ((high[c] - low[c] - RELIEF[0]) / (RELIEF[1] - RELIEF[0])).clamp(0.0, 1.0);
+        let begins = |c: usize| {
+            let hills = hills(c);
+            if land.wet[c] || ice[c] > 0.0 {
+                return false;
+            }
+            // Each glacier gives rise to a river, where it ends or where the lake before it runs over.
+            if grid.sides(c).any(|(_, n)| next[n] == c as u32 && (ice[n] > 0.0 || land.thawed[n]) && melts[n] >= SNOUT) {
+                return true;
+            }
+            land.flow[c] >= LEAST || hills > 0.0 && (flow[c] >= TRICKLE && drains[c] >= mix(DRAINS[0], DRAINS[1], hills.sqrt()))
+        };
+        let mut river: Vec<bool> = (0..cells).into_par_iter().map(begins).collect();
+        // What has begun goes on, whatever land it comes to.
+        for c in 0..cells {
+            let mut at = c;
+            while river[at] && next[at] != NOWHERE {
+                at = next[at] as usize;
+                if river[at] || land.wet[at] || ice[at] > 0.0 {
+                    break;
+                }
+                river[at] = true;
+            }
+        }
+        flow.par_iter_mut().for_each(|v| *v = drawn(*v));
+        Ways { next, flow, river, melts }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn river(&self, c: usize) -> bool {
+        self.river[c]
+    }
+
+    fn next(&self, c: usize) -> Option<usize> {
+        (self.next[c] != NOWHERE).then_some(self.next[c] as usize)
+    }
+}
+
+/// The least or the most height of the atlas within four cells.
+fn spread_out(land: &Land, pick: fn(f32, f32) -> f32) -> Vec<f32> {
+    let mut out = land.top.clone();
+    for _ in 0..4 {
+        out = (0..out.len()).into_par_iter().map(|c| land.grid.sides(c).fold(out[c], |v, (_, n)| pick(v, out[n]))).collect();
+    }
+    out
+}
+
+/// The rivers of the atlas, the ones that others end in before those.
+fn courses(land: &Land, ways: &Ways) -> Vec<Vec<Course>> {
     let cells = land.wet.len();
-    let river = |c: usize| !land.wet[c] && land.flow[c] >= LEAST && ice[c] <= 0.0;
-    let main = |b: usize| land.feeders(b).filter(|&a| river(a)).max_by(|a, b| land.flow[*a].total_cmp(&land.flow[*b]).then(b.cmp(a)));
+    let river = |c: usize| ways.river[c];
+    let main = |b: usize| land.grid.sides(b).map(|v| v.1).filter(|&a| river(a) && ways.next(a) == Some(b)).max_by(|a, b| ways.flow[*a].total_cmp(&ways.flow[*b]).then(b.cmp(a)));
     let heads: Vec<usize> = (0..cells).into_par_iter().filter(|&c| river(c) && main(c).is_none()).collect();
     let all: Vec<(Vec<usize>, Option<usize>, End)> = heads.into_par_iter().map(|head| {
         let mut way = vec![head];
         loop {
             let here = way[way.len() - 1];
-            match land.next(here) {
+            match ways.next(here) {
                 Some(next) if land.wet[next] => return (way, None, End::Lake),
                 Some(next) if river(next) && way.len() < 20_000 => {
                     if main(next) != Some(here) {
@@ -245,6 +414,7 @@ fn asides(at: &[[f64; 2]]) -> Vec<[f64; 2]> {
 
 struct Tracer<'a, G> {
     land: &'a Land,
+    ways: &'a Ways,
     ground: &'a G,
     lines: &'a [Line],
 }
@@ -256,16 +426,17 @@ impl<G: Ground> Tracer<'_, G> {
         let cells = &course.cells;
         for (k, &b) in cells.iter().enumerate() {
             let a = if k > 0 { cells[k - 1] } else { b };
-            let curve: Curve = self.land.curve(a, b, self.land.next(b).unwrap_or(b));
+            let curve: Curve = self.land.curve(a, b, self.ways.next(b).unwrap_or(b));
+            let own = self.ways.flow[b];
             for n in 0..20 {
                 let (x, y) = self.land.along(&curve, n as f64 / 20.0);
                 at.push([x, y]);
-                flow.push(curve.flow);
+                flow.push(own);
             }
             if k + 1 == cells.len() {
                 let (x, y) = self.land.along(&curve, 1.0);
                 at.push([x, y]);
-                flow.push(curve.flow);
+                flow.push(own);
             }
         }
         (at, flow)
@@ -309,6 +480,74 @@ impl<G: Ground> Tracer<'_, G> {
         for k in (0..at.len()).rev() {
             out[k] = place(k, o);
             o = from[k][o] as usize;
+        }
+        out
+    }
+
+    /// The way of a brook down through these cells of the atlas, on the finished ground: the one that climbs the least, then the shortest. The atlas does not
+    /// know the valleys that are narrower than its cells, and a brook laid by it alone cut through their sides.
+    fn valley_way(&self, cells: &[usize], goal: [f64; 2]) -> Vec<[f64; 2]> {
+        const FINE: usize = 8;
+        let grid = &self.land.grid;
+        let h = grid.h / FINE as f64;
+        // (Each cell of the atlas and those round it, as pieces of 8 by 8.)
+        let mut pieces: HashMap<usize, u32> = HashMap::new();
+        for &c in cells {
+            for n in std::iter::once(c).chain(grid.sides(c).map(|v| v.1)) {
+                let next = pieces.len() as u32;
+                pieces.entry(n).or_insert(next);
+            }
+        }
+        let wide = grid.cols * FINE;
+        let index = |i: usize, j: usize| pieces.get(&(i / FINE * grid.cols + j / FINE)).map(|&p| p as usize * FINE * FINE + i % FINE * FINE + j % FINE);
+        let place = |i: usize, j: usize| [(j as f64 + 0.5) * h, (i as f64 + 0.5) * h];
+        let mut high = vec![f32::NAN; pieces.len() * FINE * FINE];
+        for (&c, &p) in &pieces {
+            for k in 0..FINE * FINE {
+                let [x, y] = place(c / grid.cols * FINE + k / FINE, c % grid.cols * FINE + k % FINE);
+                high[p as usize * FINE * FINE + k] = self.ground.at(x, y);
+            }
+        }
+        // From its end up to its source, so that what it climbs is what falls that way.
+        let (gi, gj) = ((goal[1] / h) as usize, (goal[0] / h) as usize);
+        let head = cells[0];
+        let mut cost = vec![f32::MAX; high.len()];
+        let mut from = vec![u32::MAX; high.len()];
+        let mut open = BinaryHeap::new();
+        let Some(end) = index(gi, gj) else { return Vec::new() };
+        cost[end] = 0.0;
+        open.push(Reverse((0u32, (gi * wide + gj) as u32)));
+        let source = (head / grid.cols * FINE + FINE / 2, head % grid.cols * FINE + FINE / 2);
+        let mut last = None;
+        while let Some(Reverse((far, at))) = open.pop() {
+            let (i, j) = (at as usize / wide, at as usize % wide);
+            let here = index(i, j).expect("it was there");
+            if far > (cost[here] * 256.0) as u32 {
+                continue;
+            }
+            if (i, j) == source {
+                last = Some(at);
+                break;
+            }
+            for (di, dj) in crate::grid::AROUND {
+                let (Some(a), Some(b)) = (i.checked_add_signed(di), j.checked_add_signed(dj)) else { continue };
+                if b >= wide {
+                    continue;
+                }
+                let Some(n) = index(a, b) else { continue };
+                let long = if di != 0 && dj != 0 { 1.414 } else { 1.0 } * h as f32;
+                let next = cost[here] + (high[here] - high[n]).max(0.0) + 0.012 * long;
+                if next < cost[n] {
+                    (cost[n], from[n]) = (next, at);
+                    open.push(Reverse(((next * 256.0) as u32, (a * wide + b) as u32)));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        while let Some(at) = last {
+            let (i, j) = (at as usize / wide, at as usize % wide);
+            out.push(place(i, j));
+            last = index(i, j).map(|k| from[k]).filter(|&f| f != u32::MAX);
         }
         out
     }
@@ -383,7 +622,26 @@ impl<G: Ground> Tracer<'_, G> {
     fn line(&self, course: &Course) -> Option<Line> {
         let of = course.cells[0] as i64;
         let (raw, mut flow) = self.raw(course);
-        let mut at = self.floor(&raw);
+        // As far as it is a brook, by the fine ground; then where the erosion has led the river.
+        let brook = course.cells.iter().position(|&c| self.land.flow[c] >= LEAST).unwrap_or(course.cells.len());
+        let rest = brook * 20;
+        let mut at = Vec::new();
+        if brook > 0 {
+            let goal = raw[rest.min(raw.len() - 1)];
+            let way = self.valley_way(&course.cells[..(brook + 1).min(course.cells.len())], goal);
+            if way.len() > 2 {
+                // (As many places as it had, so that each keeps its flow.)
+                let count = rest.min(raw.len());
+                let long: f64 = way.windows(2).map(|w| apart(w[0], w[1])).sum();
+                let (mut found, _) = spaced(&way, &vec![0.0; way.len()], long / (count - 1).max(1) as f64);
+                found.resize(count, goal);
+                at = found;
+            }
+        }
+        let laid = at.len();
+        if laid < raw.len() {
+            at.extend(self.floor(&raw[laid..]));
+        }
         let widest = section(flow[flow.len() - 1]) as f64;
         evened(&mut at, 6);
         // Where it ends.
@@ -433,7 +691,7 @@ impl<G: Ground> Tracer<'_, G> {
             }
         }
         // (One that leaves a lake begins in it.)
-        if lake(at[0]).is_none() && self.land.feeders(course.cells[0]).any(|a| self.land.wet[a])
+        if lake(at[0]).is_none() && (self.land.feeders(course.cells[0]).any(|a| self.land.wet[a]) || self.land.grid.sides(course.cells[0]).any(|(_, a)| self.land.thawed[a]))
             && let Some(p) = self.shore(at[0])
         {
             at.insert(0, p);
@@ -480,12 +738,33 @@ impl<G: Ground> Tracer<'_, G> {
         let end = (dry + more).min(at.len() - 1);
         let mouth = (dry + 1 < at.len() && wet[dry + 1]).then(|| lake(at[dry + 1])).flatten();
         let outlet = lake(at[first]);
-        let (at, flow) = (&at[first..=end], &flow[first..=end]);
-        if at.len() < 12 {
+        // A brook that would have to cut through a ridge, which the atlas is too coarse to know of, begins below that. (And one that ends in what is no
+        // longer there has no place.)
+        if brook > 0 && course.end != End::Lost && goal.is_none() && lake(at[dry]).is_none() && mouth.is_none() {
             return None;
         }
-        let level = self.levels(at, flow, outlet, mouth.or(end_level));
-        Some(self.run(at, flow, &level, (outlet.is_some(), mouth.map(|_| dry - first)), of))
+        let (mut first, mut outlet) = (first, outlet);
+        for _ in 0..4 {
+            let (at, flow) = (&at[first..=end], &flow[first..=end]);
+            if at.len() < 12 {
+                return None;
+            }
+            let level = self.levels(at, flow, outlet, mouth.or(end_level));
+            let small = drawn(LEAST);
+            let through = (0..at.len()).rev().find(|&k| flow[k] < small && self.ground.at(at[k][0], at[k][1]) - level[k] > THROUGH);
+            match through.filter(|&k| k + 1 < at.len()) {
+                None => return Some(self.run(at, flow, &level, (outlet.is_some(), mouth.map(|_| dry - first)), of)),
+                Some(k) => {
+                    // (Down to where the ground is low again: the far side of the ridge.)
+                    let past = (k..at.len()).find(|&n| self.ground.at(at[n][0], at[n][1]) - level[n] < 4.0).unwrap_or(at.len());
+                    (first, outlet) = (first + past.max(k + 1), None);
+                    if first + 40 > dry {
+                        return None;
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// How high its water stands: under all the land beside it, the deeper the larger it is, and never higher than before.
@@ -732,8 +1011,9 @@ impl Streams {
     /// All rivers of the world, on its finished ground.
     pub fn new(land: &Land, ground: &impl Ground, ice: &[f32]) -> Streams {
         let mut lines: Vec<Line> = Vec::new();
-        for rank in courses(land, ice) {
-            let tracer = Tracer { land, ground, lines: &lines };
+        let ways = Ways::new(land, ice);
+        for rank in courses(land, &ways) {
+            let tracer = Tracer { land, ways: &ways, ground, lines: &lines };
             let more: Vec<Line> = rank.par_iter().map(|course| tracer.line(course).unwrap_or(Line { spots: Vec::new(), falls: Vec::new() })).collect();
             lines.extend(more);
         }
@@ -968,6 +1248,27 @@ mod tests {
         // (It has cut its valley as deep as rivers of its width do there, and is nowhere on a dam.)
         let asked = line.spots.iter().map(|s| sunk(s.half, s.at)).sum::<f32>() / line.spots.len() as f32;
         assert!((0.5 * asked..1.4 * asked).contains(&cut[0]) && fill[0] < 0.6, "cut {cut:?} for {asked}, filled {fill:?}");
+    }
+
+    #[test]
+    fn brooks_run_down_to_water_and_never_in_circles() {
+        let land = crate::local::tests::land(128, 128);
+        let ways = Ways::new(&land, &vec![0.0; 128 * 128]);
+        let brooks: Vec<usize> = (0..land.wet.len()).filter(|&c| ways.river[c] && land.flow[c] < LEAST).collect();
+        assert!(brooks.len() > 100, "{} cells of brooks", brooks.len());
+        for &c in &brooks {
+            let mut at = c;
+            let mut steps = 0;
+            while !land.wet[at] && land.flow[at] < LEAST {
+                at = ways.next(at).expect("a brook goes on");
+                assert!(ways.river[at] || land.wet[at], "a brook ends on dry land");
+                steps += 1;
+                assert!(steps < land.wet.len(), "a brook runs in a circle");
+            }
+        }
+        // Under ice none begins.
+        let ways = Ways::new(&land, &vec![50.0; 128 * 128]);
+        assert!((0..land.wet.len()).all(|c| !ways.river[c]));
     }
 
     #[test]

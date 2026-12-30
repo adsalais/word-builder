@@ -64,6 +64,8 @@ pub struct Land {
     pub(crate) top: Vec<f32>,
     /// Lakes and sea.
     pub(crate) wet: Vec<bool>,
+    /// Lakes that glaciers end in, which a river leaves (`glaciers::thaw`).
+    pub(crate) thawed: Vec<bool>,
     /// Where a river goes on, for the cells of flat ground.
     pub(crate) turns: HashMap<usize, usize>,
     pub(crate) sea: Vec<bool>,
@@ -291,6 +293,7 @@ impl Land {
             "seed",
             "spacing",
             "fine_spacing",
+            "fine_ice",
         ];
         let layers = load(path, &names)?;
         let sides = |l: &Layer| (l.shape[0], l.shape[1]);
@@ -327,6 +330,9 @@ impl Land {
             rain * rain / (rain + 0.8)
         };
         let runoff = rain.iter().map(left).collect();
+        let Some(Values::F32(ice)) = layers.next() else {
+            panic!("layer of another type");
+        };
         let mut land = Self::new(
             seed as u64,
             grid(rows, cols, fine),
@@ -334,6 +340,9 @@ impl Land {
             (sea, rock),
             (grid(tall, broad, spacing), runoff),
         );
+        // The lakes before the glaciers are dug, and all is found again with them.
+        let (z, water, thawed) = crate::glaciers::thaw(&land, &ice);
+        land = land.with_lakes(z, water, thawed);
         // (As warm as it would be at the sea.)
         let warm: Vec<f64> = warm
             .iter()
@@ -360,6 +369,23 @@ impl Land {
         Ok(land)
     }
 
+    /// Is a cell of the atlas a lake before a glacier?
+    pub fn thaws(&self, c: usize) -> bool {
+        self.thawed[c]
+    }
+
+    /// How large all lakes before glaciers are (km2).
+    pub fn thawed_area(&self) -> f64 {
+        (self.thawed.iter().filter(|t| **t).count() as f64 * self.grid.h * self.grid.h / 1e6).round()
+    }
+
+    /// The same with other lakes.
+    pub(crate) fn with_lakes(self, z: Vec<f32>, water: Vec<f32>, thawed: Vec<bool>) -> Self {
+        let mut land = Self::new(self.seed, self.grid, (z, water, self.flow, self.soil), (self.sea, self.rock), (self.wide, self.runoff));
+        land.thawed = thawed.into_iter().zip(&land.wet).map(|(t, w)| t && *w).collect();
+        land
+    }
+
     fn new(
         seed: u64,
         grid: Grid,
@@ -379,6 +405,7 @@ impl Land {
             shore: Noise::new(seed, 382, 180.0),
             coves: [(383, 760.0), (384, 760.0), (385, 240.0), (386, 240.0)].map(|(key, w)| Noise::new(seed, key, w)),
             turns: HashMap::new(),
+            thawed: vec![false; z.len()],
             young: Vec::new(),
             standing: Vec::new(),
             cliffs: None,

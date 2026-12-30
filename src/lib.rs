@@ -18,6 +18,7 @@ pub mod fjords;
 pub mod flood;
 pub mod fourier;
 pub mod geology;
+pub mod glaciers;
 pub mod gpu;
 pub mod grid;
 pub mod hollows;
