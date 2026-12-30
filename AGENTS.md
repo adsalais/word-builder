@@ -326,6 +326,7 @@ A tile that adds nearly nothing is left out with those under it.
   river leaves that. World 42 has 305 ends of glaciers and 115 such lakes. They are only in the store, not in the atlas nor in its picture.
 - Ice is kept at 41 m, as a level surface less the ground (`glaciers::Sheet`): laid as deep all over, it looked like snow on rocks. It thins towards its rim (`RISES`), or
   a blue wall stood all round, but never below `STAYS`, or thin glaciers vanish.
+  Each limit must fade out before the edge of what it looks at (`RIM`), and the surface is read as a smooth curve (`level`): cut off there, it left steps along squares of 6 km.
 - A dip one cell wide in the bed of a large river is no lake (`Land::drain`): they cut it into pieces that ended in ponds.
 
 World 42 down to 41 m takes 614 MB, 188 of them rivers. Before the walls and the carved rivers, in MB: heights 219, soil 89, bare rock 12.5, rivers 4.5, rocks 2.0, water
