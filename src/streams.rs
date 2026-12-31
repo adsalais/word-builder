@@ -9,6 +9,7 @@
 //!
 //! Rivers are made from the largest to the smallest, as the small ones end in the large.
 
+use crate::biomes;
 use crate::courses::Curve;
 use crate::grid::ramp;
 use crate::local::{Land, RIVER};
@@ -29,6 +30,12 @@ const TRICKLE: f32 = 0.004;
 /// How much ice melts, for each km2 of a glacier (m3/s), and how much ice gives rise to a river where it ends (km2).
 const MELTS: f32 = 0.05;
 pub(crate) const SNOUT: f32 = 2.5;
+/// From this flow on a river keeps its water through dry country: such ones have a fertile valley there (m3/s). All others are beds of sand and gravel.
+const LASTS: f32 = 4.0;
+/// The same where only dry scrub grows (m3/s).
+const LASTS_IN_SCRUB: f32 = 1.0;
+/// How long it must have been out of dry country to run again (m).
+const AGAIN: f32 = 3000.0;
 /// How deep a brook may cut into the land it crosses (m).
 const THROUGH: f32 = 28.0;
 /// How far the land rises and falls within some 1.3 km there (m).
@@ -162,12 +169,23 @@ pub(crate) struct Ways {
     river: Vec<bool>,
     /// How much ice drains to each cell (km2).
     pub(crate) melts: Vec<f32>,
+    land: Vec<Thirst>,
+}
+
+/// What a country does to a river that is not large.
+#[derive(Clone, Copy, PartialEq)]
+enum Thirst {
+    /// Its water sinks into the ground, if it has less than this (m3/s).
+    Dries(f32),
+    /// The green strip by a large river, or by a lake: as the country round it.
+    Beside,
+    Rains,
 }
 
 pub(crate) const NOWHERE: u32 = u32::MAX;
 
 impl Ways {
-    pub(crate) fn new(land: &Land, ice: &[f32]) -> Ways {
+    pub(crate) fn new(land: &Land, ice: &[f32], lives: &[u8]) -> Ways {
         let cells = land.wet.len();
         let grid = &land.grid;
         let known = |c: usize| !land.thawed[c] && (land.wet[c] || land.flow[c] >= RIVER);
@@ -283,7 +301,16 @@ impl Ways {
             }
         }
         flow.par_iter_mut().for_each(|v| *v = drawn(*v));
-        Ways { next, flow, river, melts }
+        let of = |c: usize| match lives.get(c).copied().unwrap_or(biomes::TEMPERATE_FOREST) {
+            // (A glacier feeds its river all summer.)
+            biomes::COLD_DESERT if melts[c] >= SNOUT => Thirst::Rains,
+            biomes::COLD_DESERT | biomes::HOT_DESERT | biomes::SEMI_DESERT | biomes::FOG_DESERT | biomes::SAND_SEA | biomes::SALT_FLAT | biomes::BADLANDS => Thirst::Dries(LASTS),
+            biomes::DRY_SCRUB => Thirst::Dries(LASTS_IN_SCRUB),
+            biomes::FERTILE_VALLEY => Thirst::Beside,
+            _ => Thirst::Rains,
+        };
+        let country = (0..cells).map(of).collect();
+        Ways { next, flow, river, melts, land: country }
     }
 
     #[cfg(test)]
@@ -720,13 +747,37 @@ impl<G: Ground> Tracer<'_, G> {
         if let Some((k, on)) = into {
             let main = &self.lines[k];
             for n in 0..at.len() {
-                let near = main.spots.len().min(at.len() - n + 400);
+                let near_by = main.spots.len().min(at.len() - n + 400).min(400);
                 if apart(at[n], main.spots[on].at) > 1200.0 {
                     continue;
                 }
-                let spot = &main.spots[self.on(main, at[n], on, near.min(400))];
+                let spot = &main.spots[self.on(main, at[n], on, near_by)];
                 let own = section(flow[n]);
-                if apart(at[n], spot.at) < (spot.half - 0.6 * own).max(0.35 * spot.half) as f64 {
+                let near = apart(at[n], spot.at);
+                // (Where their waters come near it turns into it: some ran on side by side, and the bank between them was all teeth.)
+                if n > 12 && near < (spot.half + 1.8 * own + 6.0) as f64 {
+                    let to = main.spots[(self.on(main, at[n], on, near_by) + (0.7 * near / STEP) as usize).min(main.spots.len() - 1)];
+                    let long = apart(at[n], to.at);
+                    let back = at[n - 6];
+                    let ahead = apart(back, at[n]).max(0.1);
+                    let bend = [0, 1].map(|a| at[n][a] + (at[n][a] - back[a]) / ahead * 0.45 * long);
+                    let from = at[n];
+                    at.truncate(n + 1);
+                    flow.truncate(n + 1);
+                    let count = (long / STEP).ceil().max(1.0);
+                    for q in 1..=count as usize {
+                        let t = q as f64 / count;
+                        let p = [0, 1].map(|a| (1.0 - t) * (1.0 - t) * from[a] + 2.0 * t * (1.0 - t) * bend[a] + t * t * to.at[a]);
+                        if long * (1.0 - t) < 0.35 * to.half as f64 {
+                            break;
+                        }
+                        at.push(p);
+                        flow.push(flow[n]);
+                    }
+                    end_level = Some(to.level);
+                    break;
+                }
+                if near < (spot.half - 0.6 * own).max(0.35 * spot.half) as f64 {
                     at.truncate(n + 1);
                     flow.truncate(n + 1);
                     end_level = Some(spot.level);
@@ -883,6 +934,37 @@ impl<G: Ground> Tracer<'_, G> {
         end
     }
 
+    /// How dry its bed is at each place, from 0 to 1.
+    fn dry(&self, at: &[[f64; 2]]) -> Vec<f32> {
+        let cells: Vec<usize> = at.iter().map(|p| self.land.cell(p[0], p[1])).collect();
+        let land = |c: usize| self.ways.land[c];
+        let first = cells.iter().map(|&c| land(c)).find(|&v| v != Thirst::Beside);
+        let (mut under, mut out_for) = (if let Some(Thirst::Dries(under)) = first { under } else { 0.0 }, 0.0f32);
+        let mut out: Vec<f32> = cells.iter().map(|&c| {
+            match land(c) {
+                Thirst::Dries(least) => (under, out_for) = (least, 0.0),
+                Thirst::Beside => {}
+                Thirst::Rains => {
+                    out_for += STEP as f32;
+                    if out_for >= AGAIN {
+                        under = 0.0;
+                    }
+                }
+            }
+            (self.land.flow[c] < under) as i32 as f32
+        }).collect();
+        // (The water does not end at once: over some hundred metres.)
+        for wide in [40, 25] {
+            let mut sums = vec![0.0f32; out.len() + 1];
+            (0..out.len()).for_each(|k| sums[k + 1] = sums[k] + out[k]);
+            out = (0..out.len()).map(|k| {
+                let (a, b) = (k.saturating_sub(wide), (k + wide + 1).min(out.len()));
+                (sums[b] - sums[a]) / (b - a) as f32
+            }).collect();
+        }
+        out
+    }
+
     /// Its water: pools, falls and cascades where it is steep, how wide, how fast and how white it is.
     fn run(&self, at: &[[f64; 2]], flow: &[f32], base: &[f32], (from_lake, mouth): (bool, Option<usize>), of: i64) -> Line {
         let count = at.len();
@@ -913,7 +995,12 @@ impl<G: Ground> Tracer<'_, G> {
             // Down a wall it falls and slides all the way: now sheer, now over a face that leans, and no two stretches alike. (Cut into level steps, it was a staircase.)
             let down = |n: usize| (base[n] - base[(n + 5).min(last)]) / (5.0 * step);
             if down(k) > WALL {
-                let foot = (k + 1..last).find(|&n| down(n) < 0.6 * WALL).unwrap_or(last);
+                // (Its foot is where it goes on level: at a shelf half way down it had its lake and its spray, and fell on below them.)
+                let still = |n: usize| (n..(n + 14).min(last)).all(|n| down(n) < 0.6 * WALL);
+                let mut foot = (k + 1..last).find(|&n| still(n)).unwrap_or(last);
+                while foot < last && base[foot] - base[foot + 1] > 0.2 * step {
+                    foot += 1;
+                }
                 let top = level[k].min(base[k]);
                 let whole = top - base[foot];
                 let mut a = k;
@@ -1044,7 +1131,14 @@ impl<G: Ground> Tracer<'_, G> {
             smooth(0.004, 0.045, lean) * (0.25 + 0.75 * smooth(0.3, 0.6, uneven(far as f64 / long, of, 3) + 0.5 * smooth(0.03, 0.09, lean))) * (1.0 - 0.7 * braids[k])
         }).collect();
         timed(&mut spots, &falls, &foam, &rapid, &lake);
-        let falls = found.into_iter().map(|(k, height)| {
+        let dry = self.dry(at);
+        for (spot, &dry) in spots.iter_mut().zip(&dry) {
+            // (Such a bed is wide, and full of sand.)
+            (spot.dry, spot.half) = (dry, spot.half * (1.0 + 0.35 * dry));
+            spot.rocky *= 1.0 - 0.6 * dry * (1.0 - spot.falls);
+            spot.sea *= 1.0 - smooth(0.0, 0.05, dry);
+        }
+        let falls = found.into_iter().filter(|&(k, _)| dry[k] < 0.5).map(|(k, height)| {
             let at = spots[k].at;
             Fall { at: at.map(|v| v as f32), level: spots[k].level, height, half: spots[k].half, flow: flow[k] }
         }).collect();
@@ -1081,9 +1175,9 @@ fn timed(spots: &mut [Spot], falls: &[f32], white: &[f32], rapid: &[f32], lake: 
 
 impl Streams {
     /// All rivers of the world, on its finished ground.
-    pub fn new(land: &Land, ground: &impl Ground, ice: &[f32]) -> Streams {
+    pub fn new(land: &Land, ground: &impl Ground, ice: &[f32], lives: &[u8]) -> Streams {
         let mut lines: Vec<Line> = Vec::new();
-        let ways = Ways::new(land, ice);
+        let ways = Ways::new(land, ice, lives);
         for rank in courses(land, &ways) {
             let tracer = Tracer { land, ways: &ways, ground, lines: &lines };
             let more: Vec<Line> = rank.par_iter().map(|course| tracer.line(course).unwrap_or(Line { spots: Vec::new(), falls: Vec::new() })).collect();
@@ -1096,6 +1190,11 @@ impl Streams {
     pub fn told(&self) -> (usize, f64) {
         let there = || self.lines.iter().filter(|l| !l.spots.is_empty());
         (there().count(), there().map(|l| l.spots.len() as f64 * STEP / 1000.0).sum())
+    }
+
+    /// How long all that have no water are (km).
+    pub fn dry(&self) -> f64 {
+        self.lines.iter().flat_map(|l| &l.spots).filter(|s| s.dry > 0.5).count() as f64 * STEP / 1000.0
     }
 
     /// How much is cut from the ground under the middle of the water, and filled up under it: `[mean, 99%, most]` of either (m).
@@ -1305,7 +1404,7 @@ mod tests {
         let land = crate::local::tests::land(128, 128);
         let valley = Valley(64.5 * land.grid.h);
         let ice = vec![0.0; 128 * 128];
-        (Streams::new(&land, &valley, &ice), valley)
+        (Streams::new(&land, &valley, &ice, &vec![biomes::TEMPERATE_FOREST; 128 * 128]), valley)
     }
 
     #[test]
@@ -1325,7 +1424,7 @@ mod tests {
     #[test]
     fn brooks_run_down_to_water_and_never_in_circles() {
         let land = crate::local::tests::land(128, 128);
-        let ways = Ways::new(&land, &vec![0.0; 128 * 128]);
+        let ways = Ways::new(&land, &vec![0.0; 128 * 128], &vec![biomes::TEMPERATE_FOREST; 128 * 128]);
         let brooks: Vec<usize> = (0..land.wet.len()).filter(|&c| ways.river[c] && land.flow[c] < LEAST).collect();
         assert!(brooks.len() > 100, "{} cells of brooks", brooks.len());
         for &c in &brooks {
@@ -1339,8 +1438,22 @@ mod tests {
             }
         }
         // Under ice none begins.
-        let ways = Ways::new(&land, &vec![50.0; 128 * 128]);
+        let ways = Ways::new(&land, &vec![50.0; 128 * 128], &vec![biomes::TEMPERATE_FOREST; 128 * 128]);
         assert!((0..land.wet.len()).all(|c| !ways.river[c]));
+    }
+
+    #[test]
+    fn small_rivers_have_no_water_in_deserts() {
+        let land = crate::local::tests::land(128, 128);
+        let valley = Valley(64.5 * land.grid.h);
+        let of = |lives: u8| Streams::new(&land, &valley, &vec![0.0; 128 * 128], &vec![lives; 128 * 128]);
+        assert_eq!(of(biomes::STEPPE).dry(), 0.0);
+        let desert = of(biomes::HOT_DESERT);
+        assert!(desert.dry() > 1.0);
+        for spot in desert.lines.iter().flat_map(|l| &l.spots) {
+            let flow = land.flow[land.cell(spot.at[0], spot.at[1])];
+            assert!(spot.dry < 1.0 || flow < 4.0 * LASTS, "a river of {flow} m3/s is dry");
+        }
     }
 
     #[test]

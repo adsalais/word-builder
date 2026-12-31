@@ -61,6 +61,8 @@ pub struct Spot {
     pub bend: f32,
     /// How much it parts into threads between banks of gravel, from 0 to 1.
     pub braid: f32,
+    /// How dry its bed is, from 0 to 1: no water runs in it at 1. (Kept in the room of `sea`, as less than 0, so that older worlds can be read: no dry bed is a mouth.)
+    pub dry: f32,
 }
 
 /// The same of a cell.
@@ -79,6 +81,7 @@ pub struct Cell {
     pub sea: f32,
     pub bend: f32,
     pub braid: f32,
+    pub dry: f32,
     /// How much of the cell is water, from 0 to 1.
     pub share: f32,
 }
@@ -128,7 +131,7 @@ fn numbers(spot: &Spot) -> [i32; PLANES] {
         part(spot.foam),
         part(spot.falls),
         part(spot.rocky),
-        part(spot.sea),
+        if part(spot.dry) > 0 { -part(spot.dry) } else { part(spot.sea) },
         part(spot.bend),
         part(spot.braid),
     ]
@@ -177,7 +180,7 @@ pub fn unpack(bytes: &[u8]) -> Vec<Vec<Spot>> {
         }
         rows.into_iter().map(|[x, y, level, half, time, speed, foam, falls, rocky, sea, bend, braid]| {
             let part = |v: i32| v as f32 / PARTS;
-            Spot { at: [x, y].map(|v| v as f64 / PLACES), level: level as f32 / LEVELS, half: half as f32 / WIDTHS, time: time as f32 / TIMES, speed: speed as f32 / SPEEDS, foam: part(foam), falls: part(falls), rocky: part(rocky), sea: part(sea), bend: part(bend), braid: part(braid) }
+            Spot { at: [x, y].map(|v| v as f64 / PLACES), level: level as f32 / LEVELS, half: half as f32 / WIDTHS, time: time as f32 / TIMES, speed: speed as f32 / SPEEDS, foam: part(foam), falls: part(falls), rocky: part(rocky), sea: part(sea.max(0)), bend: part(bend), braid: part(braid), dry: part((-sea).max(0)) }
         }).collect()
     }).collect()
 }
@@ -246,7 +249,8 @@ pub fn nearest<'a>(lines: impl Iterator<Item = &'a [Spot]>, corner: [f64; 2], n:
                         sea: mix(u.sea, v.sea, t),
                         bend: mix(u.bend, v.bend, t),
                         braid: mix(u.braid, v.braid, t),
-                        share: covers,
+                        dry: mix(u.dry, v.dry, t),
+                        share: covers * (1.0 - mix(u.dry, v.dry, t)),
                     };
                 }
             }
@@ -295,19 +299,21 @@ mod tests {
     fn river() -> Vec<Spot> {
         (0..200).map(|k| {
             let far = k as f64 * STEP;
-            Spot { at: [100.0 + 0.9 * far, 50_000.0 + 0.3 * far + 20.0 * (far / 60.0).sin()], level: 80.0 - 0.02 * far as f32, half: 6.0 + 0.01 * far as f32, time: 90_000.0 + 0.8 * far as f32, speed: 1.25, foam: 0.2, falls: 0.0, rocky: 1.0, sea: 0.0, bend: -0.4, braid: 0.0 }
+            Spot { at: [100.0 + 0.9 * far, 50_000.0 + 0.3 * far + 20.0 * (far / 60.0).sin()], level: 80.0 - 0.02 * far as f32, half: 6.0 + 0.01 * far as f32, time: 90_000.0 + 0.8 * far as f32, speed: 1.25, foam: 0.2, falls: 0.0, rocky: 1.0, bend: -0.4, ..Spot::default() }
         }).collect()
     }
 
     #[test]
     fn spots_come_back() {
-        let lines = vec![river(), river()[..5].to_vec()];
+        let mut lines = vec![river(), river()[..5].to_vec()];
+        lines[0][7].dry = 1.0;
+        lines[0][9].sea = 1.0;
         let bytes = pack(&lines);
         let back = unpack(&bytes);
         assert_eq!(back[1].len(), 5);
         for (a, b) in lines[0].iter().zip(&back[0]) {
             assert!((0..2).all(|k| (a.at[k] - b.at[k]).abs() < 0.07) && (a.level - b.level).abs() < 0.02 && (a.half - b.half).abs() < 0.07);
-            assert!((a.time - b.time).abs() < 0.07 && a.speed == b.speed && a.rocky == b.rocky && a.falls == b.falls && a.bend == b.bend);
+            assert!((a.time - b.time).abs() < 0.07 && a.speed == b.speed && a.rocky == b.rocky && a.falls == b.falls && a.bend == b.bend && a.dry == b.dry && a.sea == b.sea);
         }
         assert!(bytes.len() < 450, "{} bytes", bytes.len());
         let falls = [Fall { at: [1.5, 20_000.0], level: 12.0, height: 30.0, half: 4.0, flow: 0.5 }; 3];

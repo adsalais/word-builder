@@ -38,7 +38,7 @@ pub(crate) fn thaw(land: &Land, ice: &[f32]) -> (Vec<f32>, Vec<f32>, Vec<bool>) 
     let mut z: Vec<f32> = (0..cells).map(|c| land.ground(c).0).collect();
     let mut water: Vec<f32> = (0..cells).map(|c| if land.wet[c] && !land.sea[c] { land.top[c] - z[c] } else { 0.0 }).collect();
     let mut thawed = vec![false; cells];
-    let ways = Ways::new(land, ice);
+    let ways = Ways::new(land, ice, &[]);
     let dry = |c: usize| !land.wet[c] && ice[c] <= 0.0;
     // Where ice ends on land, the largest glaciers first.
     let mut ends: Vec<(usize, f32)> = (0..cells).filter(|&c| ice[c] > 0.0 && ways.melts[c] >= SNOUT && ways.next[c] != NOWHERE).map(|c| (ways.next[c] as usize, ways.melts[c])).filter(|v| dry(v.0)).collect();
@@ -240,7 +240,7 @@ mod tests {
         assert!((0..z.len()).filter(|&c| !thawed[c]).all(|c| z[c] == land.ground(c).0));
         // Some river comes out of it.
         let land = land.with_lakes(z, water, thawed);
-        let ways = Ways::new(&land, &ice);
+        let ways = Ways::new(&land, &ice, &[]);
         assert!((0..ice.len()).any(|c| ways.river(c) && land.grid.sides(c).any(|(_, n)| land.thawed[n] && ways.next[n] == c as u32)));
     }
 }

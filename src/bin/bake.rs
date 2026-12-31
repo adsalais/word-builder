@@ -153,9 +153,12 @@ fn bake(world: &str, depth: usize, folder: &Path, most: Option<usize>) -> Result
     println!("{:.0} m: {:.1} s", grid::side(level), start.elapsed().as_secs_f64());
     progress::part(0.96, "rivers find their beds");
     let start = Instant::now();
-    let streams = Streams::new(&land, &finished, &ice);
+    let Values::U8(lives) = load(Path::new(world), &["fine_biome"])?.remove(0).values else {
+        unreachable!("biomes are numbers of kinds");
+    };
+    let streams = Streams::new(&land, &finished, &ice, &lives);
     let (count, long) = streams.told();
-    println!("{count} rivers, {long:.0} km, laid in {:.1} s", start.elapsed().as_secs_f64());
+    println!("{count} rivers, {long:.0} km, of which {:.0} km dry, laid in {:.1} s", streams.dry(), start.elapsed().as_secs_f64());
     let [cut, fill] = streams.fit(&finished);
     println!("cut into the ground: mean {:.2} m, 99% {:.1}, most {:.0}; filled under them: {:.2}, {:.1}, {:.0}", cut[0], cut[1], cut[2], fill[0], fill[1], fill[2]);
     let start = Instant::now();
