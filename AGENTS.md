@@ -327,6 +327,10 @@ A tile that adds nearly nothing is left out with those under it.
   30 m within three points gave all its cells to the widest one, and the water ran in rings there.
 - Every glacier gives rise to a river (`SNOUT`). On ground that is level enough it ends in a lake, which lies lower than all land round it (`glaciers::thaw`), and the
   river leaves that. World 42 has 305 ends of glaciers and 115 such lakes. They are only in the store, not in the atlas nor in its picture.
+- In deserts, semi-deserts, badlands and salt flats a river under 4 m3/s (`LASTS`) has a bed but no water (`dry` in each spot), and in dry scrub one under 1 m3/s: the user found
+  water everywhere in deserts illogical. The large ones keep theirs, in their fertile valley, and so do rivers of glaciers in the cold desert. In world 42 that is a seventh of the length.
+  The store keeps `dry` as a negative `sea`, so the format is the same. The game draws such beds as sand and gravel, and buries them under the dunes of a sand sea.
+- Where the waters of two rivers come near, the smaller one turns straight into the larger. They ran on side by side, and the bank between them was all teeth.
 - Ice is kept at 41 m, as a level surface less the ground (`glaciers::Sheet`): laid as deep all over, it looked like snow on rocks. It thins towards its rim (`RISES`), or
   a blue wall stood all round, but never below `STAYS`, or thin glaciers vanish.
   Each limit must fade out before the edge of what it looks at (`RIM`), and the surface is read as a smooth curve (`level`): cut off there, it left steps along squares of 6 km.
