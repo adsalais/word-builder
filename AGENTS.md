@@ -47,7 +47,7 @@ Diverse and surprising landscapes matter more than physical accuracy.
   `finished.rs` keeps that ground on the disk meanwhile. `glaciers.rs` digs the lakes that glaciers end in and lays level ice on the 41 m ground. `sheet.rs` writes what the game must know of a world, and where it starts.
 - `store/`: the crate `world-store`, which the game (`../karst-core`) uses too.
   `tiles.rs` keeps the layers of all levels, `streams.rs` packs the rivers, `about.rs`
-  is the sheet and `bits.rs` packs numbers. What changes there changes for both.
+  is the sheet, `climate.rs` holds the latitudes and temperatures that the world was made with, and `bits.rs` packs numbers. What changes there changes for both.
 - `worlds/`: atlases and pictures made by the Rust version, not in git.
 - `experiments/`: the Python prototype the Rust was ported from. It is kept but
   no longer updated: the Rust has moved on, and the same seed gives another
