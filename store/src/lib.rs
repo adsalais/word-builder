@@ -3,5 +3,6 @@
 
 pub mod about;
 pub mod bits;
+pub mod climate;
 pub mod streams;
 pub mod tiles;

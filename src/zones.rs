@@ -3,29 +3,18 @@
 //! Degrees, Celsius, metres of water per year.
 
 use crate::grid::Grid;
+pub use world_store::climate::{LAPSE, LATITUDES, at_ground, bump, relief_cooling, sea_level, swing};
 
-/// Latitudes of the southern and northern edges of the map. The rainforests grow
-/// on both sides of the equator.
-pub const LATITUDES: (f64, f64) = (-7.0, 72.8);
 /// Land north of this stays under ice, about the last 80 km.
 pub const CAP: f64 = 67.5;
-pub const LAPSE: f64 = 0.0065;
-/// Peaks here stand about half as high as real ones. Air in the tropics cools
-/// faster above HIGH, so that their summits can keep snow, as Kilimanjaro did.
-const HIGH: f64 = 1500.0;
-const TROPICAL_LAPSE: f64 = 0.014;
 /// Degrees by which the rain belts follow the sun.
 pub const SHIFT: f64 = 8.0;
 /// Rain over evaporation below which a land is a desert.
 pub const DESERT: f64 = 0.24;
 
-/// Degrees that the middle latitudes gain over an even scale.
-const TEMPERATE: f64 = 4.0;
-
 /// Latitude of each cell, positive on both sides of the equator. Bent, so that
 /// biomes do not end on ruled lines.
 pub fn latitude(seed: u64, grid: &Grid) -> Vec<f64> {
-    let (south, north) = LATITUDES;
     let side = (grid.rows - 2 * grid.pad) as f64 * grid.h;
     let (broad, fine) = (
         grid.noise(seed, 150, 210000.0),
@@ -33,31 +22,9 @@ pub fn latitude(seed: u64, grid: &Grid) -> Vec<f64> {
     );
     grid.each(|i, j| {
         let c = i * grid.cols + j;
-        let flat = south + (north - south) * (grid.y(i) / side).clamp(0.0, 1.0);
-        // Temperate lands begin further south than on an even scale. The equator
-        // and the ice cap stay in place.
-        let flat = flat + TEMPERATE * bump(flat, 38.0, 14.0);
+        let flat = world_store::climate::latitude(grid.y(i) / side);
         (flat + 4.5 * broad[c] + 1.8 * fine[c]).abs()
     })
-}
-
-/// Annual mean at sea level. `cold` is 1 at the peak of a glaciation.
-pub fn sea_level(lat: f64, cold: f64) -> f64 {
-    27.0 - 0.0058 * lat * lat - cold * (3.0 + 7.0 * (lat / 60.0).clamp(0.0, 1.0))
-}
-
-/// Extra cooling of tropical heights, on top of the ordinary lapse rate.
-pub fn relief_cooling(z: f64, lat: f64) -> f64 {
-    TROPICAL_LAPSE * ((44.0 - lat) / 14.0).clamp(0.0, 1.0) * (z - HIGH).max(0.0)
-}
-
-pub fn at_ground(sea: f64, z: f64, lat: f64) -> f64 {
-    sea - LAPSE * z.max(0.0) - relief_cooling(z, lat)
-}
-
-/// Half the difference between the summer and winter means.
-pub fn swing(lat: f64) -> f64 {
-    1.0 + 0.15 * lat
 }
 
 /// Mean warmth that the land gains far from open water, which has the influence
@@ -70,10 +37,6 @@ pub fn inland_warmth(lat: f64, calm: f64) -> f64 {
 /// What the influence of open water makes of `swing`.
 pub fn steadied(calm: f64) -> f64 {
     1.3 - 0.45 * calm
-}
-
-pub fn bump(lat: f64, centre: f64, width: f64) -> f64 {
-    (-((lat - centre) / width).powi(2)).exp()
 }
 
 /// Readiness of the air to rain. Rising at the equator, sinking near 25.
